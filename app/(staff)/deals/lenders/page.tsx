@@ -146,6 +146,21 @@ async function LendersData({ searchParams }: { searchParams: Search }) {
   return (
     <>
       <Flash error={one("error")} notice={one("notice")} />
+      {write ? (
+        // The form sits below the (long, paged) table; this puts the way to it at the top.
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-titanium">
+            {lenders.length} {lenders.length === 1 ? "lender" : "lenders"} on the panel.
+          </p>
+          <a className="pill pill-primary min-h-11" href="#add-lender">
+            Add a lender
+          </a>
+        </div>
+      ) : (
+        <p className="notice-warning rounded-2xl px-4 py-3 text-sm" role="note">
+          You have read access: only a broker or administrator can add or edit lenders.
+        </p>
+      )}
       <Section description="Filter by the kind of loan a lender makes; deal programs still drive matching." id="panel" title="Panel">
         <LenderFilters amountText={amountText} counts={view.counts} query={query} resultsId="lender-results" />
         {amountText ? (
@@ -243,7 +258,7 @@ async function LendersData({ searchParams }: { searchParams: Search }) {
         {view.pages > 1 ? <Pagination query={query} view={view} /> : null}
       </Section>
       {write ? (
-        <Section title="Add a lender">
+        <Section description="Phone, address, more contacts and account numbers go on the lender's own page once it is saved." id="add-lender" title="Add a lender">
           <form action={saveLenderAction} className="grid gap-4 sm:grid-cols-2">
             <Field label="Name" name="name" required />
             <Select label="Lender category" name="category" options={lenderCategories.map((c) => ({ value: c, label: c.replace(/_/g, " ").toLowerCase() }))} />
