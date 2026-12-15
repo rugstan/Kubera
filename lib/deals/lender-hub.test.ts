@@ -8,40 +8,61 @@ const box = (over: Partial<CreditBox>) => creditBox({ label: "HUD West", status:
 
 describe("profileBoxConflicts", () => {
   const lender = panelLender({ programs: ["HUD_232", "HUD_MULTIFAMILY"], minLoanCents: 200_000_000, maxLoanCents: 5_000_000_000, states: ["CA", "NV"] });
+  const texts = (l: Parameters<typeof profileBoxConflicts>[0], boxes: Parameters<typeof profileBoxConflicts>[1]) => profileBoxConflicts(l, boxes).map((c) => c.text);
 
   it("is empty when every live box sits inside the profile", () => {
-    expect(profileBoxConflicts(lender, [box({ minLoanCents: 200_000_000, maxLoanCents: 5_000_000_000, states: ["CA"] }), box({ label: "Pending", status: "pending_review", states: ["NV", "CA"] })])).toEqual([]);
-    expect(profileBoxConflicts(lender, [])).toEqual([]);
+    expect(texts(lender, [box({ minLoanCents: 200_000_000, maxLoanCents: 5_000_000_000, states: ["CA"] }), box({ label: "Pending", status: "pending_review", minLoanCents: 300_000_000, maxLoanCents: 900_000_000, states: ["NV", "CA"] })])).toEqual([]);
+    expect(texts(lender, [])).toEqual([]);
   });
 
   it("names a program the profile does not list", () => {
-    expect(profileBoxConflicts(lender, [box({ programs: ["HUD_232", "SBA_504", "SBA_7A"], states: ["CA"] })])).toEqual(["“HUD West” lists SBA 504 and SBA 7(a), which the lending profile does not."]);
+    expect(texts(lender, [box({ programs: ["HUD_232", "SBA_504", "SBA_7A"], minLoanCents: 200_000_000, maxLoanCents: 5_000_000_000, states: ["CA"] })])).toEqual(["“HUD West” lists SBA 504 and SBA 7(a), which the lending profile does not."]);
   });
 
   it("names a box that starts below the minimum or goes above the maximum", () => {
-    expect(profileBoxConflicts(lender, [box({ minLoanCents: 100_000_000, maxLoanCents: 6_000_000_000, states: ["CA"] })])).toEqual([
+    expect(texts(lender, [box({ minLoanCents: 100_000_000, maxLoanCents: 6_000_000_000, states: ["CA"] })])).toEqual([
       "“HUD West” starts at $1,000,000.00, below the profile's minimum of $2,000,000.00.",
       "“HUD West” goes up to $60,000,000.00, above the profile's maximum of $50,000,000.00.",
     ]);
   });
 
-  it("does not compare a limit either side leaves open", () => {
+  it("treats a box's open end as unbounded, so it reaches past a lender's limit", () => {
+    const fiveTo25 = panelLender({ programs: ["HUD_232"], minLoanCents: 500_000_000, maxLoanCents: 2_500_000_000, states: [] });
+    // "From $30M, no max" against a $5M–$25M lender.
+    expect(texts(fiveTo25, [box({ minLoanCents: 3_000_000_000, maxLoanCents: null })])).toEqual(["“HUD West” states no maximum loan, but the profile's maximum is $25,000,000.00."]);
+    // "Up to $2M" against a $5M minimum.
+    expect(texts(fiveTo25, [box({ minLoanCents: null, maxLoanCents: 200_000_000 })])).toEqual(["“HUD West” states no minimum loan, but the profile's minimum is $5,000,000.00."]);
+    // No size limits at all is outside a bounded lender, as a nationwide box is outside a lender that lists states.
+    expect(texts(fiveTo25, [box({ minLoanCents: null, maxLoanCents: null })])).toEqual([
+      "“HUD West” states no minimum loan, but the profile's minimum is $5,000,000.00.",
+      "“HUD West” states no maximum loan, but the profile's maximum is $25,000,000.00.",
+    ]);
+    // A lender bounded on one side only is compared on that side only.
+    expect(texts(panelLender({ programs: ["HUD_232"], minLoanCents: 500_000_000, maxLoanCents: null, states: [] }), [box({ minLoanCents: 600_000_000, maxLoanCents: null })])).toEqual([]);
+  });
+
+  it("does not limit a box where the lender leaves its range or states open", () => {
     const open = panelLender({ programs: ["HUD_232"], minLoanCents: null, maxLoanCents: null, states: [] });
-    expect(profileBoxConflicts(open, [box({ minLoanCents: 1, maxLoanCents: 999_999_999_900 })])).toEqual([]);
-    expect(profileBoxConflicts(lender, [box({ minLoanCents: null, maxLoanCents: null, states: ["CA"] })])).toEqual([]);
+    expect(texts(open, [box({ minLoanCents: 1, maxLoanCents: 999_999_999_900 }), box({ minLoanCents: null, maxLoanCents: null, states: ["TX"] })])).toEqual([]);
   });
 
   it("flags a nationwide box, or states outside the profile's, when the profile names states", () => {
-    expect(profileBoxConflicts(lender, [box({ states: [] })])).toEqual(["“HUD West” is nationwide, but the profile lends only in CA and NV."]);
-    expect(profileBoxConflicts(lender, [box({ states: ["AZ", "CA", "OR"] })])).toEqual(["“HUD West” names AZ and OR, which the profile's states do not include."]);
-    // A nationwide profile covers every box.
-    expect(profileBoxConflicts(panelLender({ programs: ["HUD_232"], states: [] }), [box({ states: ["TX"] })])).toEqual([]);
+    const inside = { minLoanCents: 200_000_000, maxLoanCents: 5_000_000_000 };
+    expect(texts(lender, [box({ ...inside, states: [] })])).toEqual(["“HUD West” is nationwide, but the profile lends only in CA and NV."]);
+    expect(texts(lender, [box({ ...inside, states: ["AZ", "CA", "OR"] })])).toEqual(["“HUD West” names AZ and OR, which the profile's states do not include."]);
   });
 
   it("ignores rejected and retired boxes", () => {
-    const wild = { programs: ["SBA_504" as const], minLoanCents: 1, states: [] };
-    expect(profileBoxConflicts(lender, [box({ ...wild, status: "rejected" }), box({ ...wild, status: "retired" })])).toEqual([]);
-    expect(profileBoxConflicts(lender, [box({ ...wild, status: "pending_review", states: ["CA"] })])).toHaveLength(2);
+    const wild = { programs: ["SBA_504" as const], minLoanCents: 1, maxLoanCents: 5_000_000_000, states: [] };
+    expect(texts(lender, [box({ ...wild, status: "rejected" }), box({ ...wild, status: "retired" })])).toEqual([]);
+    expect(texts(lender, [box({ ...wild, status: "pending_review", states: ["CA"] })])).toHaveLength(2);
+  });
+
+  it("gives every sentence a unique key, even for two boxes with the same label and id", () => {
+    const twin = box({ minLoanCents: null, maxLoanCents: null, states: [] });
+    const keys = profileBoxConflicts(lender, [twin, twin]).map((c) => c.key);
+    expect(keys).toHaveLength(6);
+    expect(new Set(keys).size).toBe(6);
   });
 });
 

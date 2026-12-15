@@ -8,12 +8,12 @@ import Link from "next/link";
 import { Badge, Flash, Section, Table, money, when } from "@/app/(staff)/deals/ui";
 import { boxStaleness } from "@/lib/agents/lenders/credit-box";
 import type { CreditBox } from "@/lib/agents/lenders/types";
-import { profileBoxConflicts } from "@/lib/deals/lender-hub";
+import { profileBoxConflicts, type ProfileBoxConflict } from "@/lib/deals/lender-hub";
 import { DEAL_PROGRAM_LABELS, type LenderPanelEntry } from "@/lib/deals/types";
 import { STATUS_ORDER, STATUS_TONE, limits, statusLabel } from "../_lib/box-view";
 
 /** Where live boxes and the lending profile disagree, as a note. Nothing is changed for the reader: they fix the record that is wrong. */
-export function Conflicts({ items, id, title = "Where the credit boxes and the lending profile disagree" }: { items: string[]; id: string; title?: string }) {
+export function Conflicts({ items, id, title = "Where the credit boxes and the lending profile disagree" }: { items: ProfileBoxConflict[]; id: string; title?: string }) {
   if (!items.length) return null;
   return (
     <div aria-labelledby={id} className="notice-warning mt-4 rounded-2xl px-4 py-3 text-sm" role="note">
@@ -22,8 +22,8 @@ export function Conflicts({ items, id, title = "Where the credit boxes and the l
       </p>
       <ul className="mt-2 list-disc space-y-1 pl-5">
         {items.map((c) => (
-          <li className="break-words" key={c}>
-            {c}
+          <li className="break-words" key={c.key}>
+            {c.text}
           </li>
         ))}
       </ul>

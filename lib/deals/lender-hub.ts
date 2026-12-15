@@ -15,36 +15,52 @@ import { formatCents } from "./money";
 import { DEAL_PROGRAM_LABELS, type LenderPanelEntry } from "./types";
 
 type ProfileFields = Pick<LenderPanelEntry, "programs" | "minLoanCents" | "maxLoanCents" | "states">;
-type BoxFields = Pick<CreditBox, "label" | "status" | "programs" | "minLoanCents" | "maxLoanCents" | "states">;
+type BoxFields = Pick<CreditBox, "id" | "label" | "status" | "programs" | "minLoanCents" | "maxLoanCents" | "states">;
 
 /** Boxes that still speak for the lender: approved ones, and ones waiting for review. Rejected and retired boxes are ignored. */
 const live = <T extends Pick<CreditBox, "status">>(boxes: readonly T[]) => boxes.filter((b) => b.status === "approved" || b.status === "pending_review");
 
 const list = (items: readonly string[]) => (items.length <= 2 ? items.join(" and ") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
 
+/** One disagreement between a box and its lender's profile: a sentence, and a key unique within the list (box position and kind). */
+export type ProfileBoxConflict = { key: string; text: string };
+
 /**
- * Where a lender's live credit boxes go outside its lending profile, one
+ * Where a lender's live credit boxes reach outside its lending profile, one
  * sentence each, in box order. Empty when they agree.
  *
- * - Programs: a box names a program the profile does not list (approval refuses it too).
- * - Loan size: a box starts below the profile's minimum or goes above its maximum
- *   (only when both sides state that limit).
- * - States: the profile names states and a box is nationwide or names a state outside them.
+ * An open end is unbounded on both records: a box with no minimum starts at
+ * zero, a box with no maximum has no ceiling, a nationwide box covers every
+ * state; a lender with no minimum, maximum or states is not limited there.
+ * So a box reaches outside its lender when:
+ * - Programs: it names a program the profile does not list (approval refuses it too).
+ * - Loan size: the profile has a minimum and the box starts below it (or states no
+ *   minimum), or the profile has a maximum and the box goes above it (or states no
+ *   maximum). A box with no size limits at all is outside a lender with any, just as
+ *   a nationwide box is outside a lender that lists its states.
+ * - States: the profile names states and the box is nationwide or names a state outside them.
  */
-export function profileBoxConflicts(lender: ProfileFields, boxes: readonly BoxFields[]): string[] {
-  const out: string[] = [];
-  for (const b of live(boxes)) {
+export function profileBoxConflicts(lender: ProfileFields, boxes: readonly BoxFields[]): ProfileBoxConflict[] {
+  const out: ProfileBoxConflict[] = [];
+  live(boxes).forEach((b, i) => {
+    const push = (kind: string, text: string) => out.push({ key: `${i}:${b.id}:${kind}`, text });
     const box = `“${b.label}”`;
     const missing = b.programs.filter((p) => !lender.programs.includes(p));
-    if (missing.length) out.push(`${box} lists ${list(missing.map((p) => DEAL_PROGRAM_LABELS[p]))}, which the lending profile does not.`);
-    if (lender.minLoanCents !== null && b.minLoanCents !== null && b.minLoanCents < lender.minLoanCents) out.push(`${box} starts at ${formatCents(b.minLoanCents)}, below the profile's minimum of ${formatCents(lender.minLoanCents)}.`);
-    if (lender.maxLoanCents !== null && b.maxLoanCents !== null && b.maxLoanCents > lender.maxLoanCents) out.push(`${box} goes up to ${formatCents(b.maxLoanCents)}, above the profile's maximum of ${formatCents(lender.maxLoanCents)}.`);
+    if (missing.length) push("programs", `${box} lists ${list(missing.map((p) => DEAL_PROGRAM_LABELS[p]))}, which the lending profile does not.`);
+    if (lender.minLoanCents !== null) {
+      if (b.minLoanCents === null) push("min", `${box} states no minimum loan, but the profile's minimum is ${formatCents(lender.minLoanCents)}.`);
+      else if (b.minLoanCents < lender.minLoanCents) push("min", `${box} starts at ${formatCents(b.minLoanCents)}, below the profile's minimum of ${formatCents(lender.minLoanCents)}.`);
+    }
+    if (lender.maxLoanCents !== null) {
+      if (b.maxLoanCents === null) push("max", `${box} states no maximum loan, but the profile's maximum is ${formatCents(lender.maxLoanCents)}.`);
+      else if (b.maxLoanCents > lender.maxLoanCents) push("max", `${box} goes up to ${formatCents(b.maxLoanCents)}, above the profile's maximum of ${formatCents(lender.maxLoanCents)}.`);
+    }
     if (lender.states.length) {
       const outside = b.states.filter((s) => !lender.states.includes(s));
-      if (!b.states.length) out.push(`${box} is nationwide, but the profile lends only in ${list(lender.states)}.`);
-      else if (outside.length) out.push(`${box} names ${list(outside)}, which the profile's states do not include.`);
+      if (!b.states.length) push("states", `${box} is nationwide, but the profile lends only in ${list(lender.states)}.`);
+      else if (outside.length) push("states", `${box} names ${list(outside)}, which the profile's states do not include.`);
     }
-  }
+  });
   return out;
 }
 
