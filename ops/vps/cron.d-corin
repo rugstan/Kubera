@@ -2,8 +2,13 @@
 # Times are UTC. Each line calls the job's own route on the local app with the
 # CRON_SECRET bearer (corin-cron). These are the frequencies the app was built
 # for; on Vercel Hobby they ran once a day (vercel.json) plus the Inngest relay
-# (lib/workflows/cron-relay.ts). The handlers tolerate overlapping runs, so the
-# Inngest relay can stay on as well.
+# (lib/workflows/cron-relay.ts).
+#
+# One scheduler per job: when Inngest is configured, the relay runs the same
+# frequent jobs again. The handlers tolerate overlapping runs, so that is wasted
+# work rather than a bug, but set CRON_RELAY=off in /etc/corin/app.env so this
+# file is the only scheduler here. vercel.json's daily crons also call these
+# routes if the Vercel project is still deployed against the same database.
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 

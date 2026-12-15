@@ -1,7 +1,11 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type APIRequestContext } from "@playwright/test";
 
-// The rates job expires the "rates" cache tag (the rate ticker in the site
-// layout), so every page that shows it is rendered again on its next visit.
+// The rates job marks the "rates" cache tag (the rate ticker in the site
+// layout) stale when FRED's figures changed, so every page that shows it is
+// rendered again on its next visit. The e2e server reads FRED from a local stub
+// (e2e/fred-stub.mjs, playwright.config.ts) and has no database to compare
+// with, so every run has live figures and counts as a change: each job run
+// below really revalidates, and the tests check that it did.
 // The prerendered [slug] pages used to fail that render with a 500 and keep
 // failing until the next deploy. Each one must still load after the job runs.
 const PAGES = ["/financing/multifamily", "/financing/hotels", "/structures/assisted-living-sba-504-refinance", "/california/los-angeles", "/calculators/dscr", "/financing"];
@@ -9,12 +13,18 @@ const PAGES = ["/financing/multifamily", "/financing/hotels", "/structures/assis
 // The secret is set for the e2e server in playwright.config.ts.
 const CRON_AUTH = { authorization: `Bearer ${process.env.E2E_CRON_SECRET ?? "e2e-cron-secret"}` };
 
+/** Runs the rates job and asserts it read live figures and refreshed the "rates" tag. */
+async function runRatesJob(request: APIRequestContext) {
+  const cron = await request.get("/api/cron/rates", { headers: CRON_AUTH });
+  expect(cron.status(), "rates job").toBe(200);
+  expect(await cron.json(), "the rates job read live figures and revalidated").toMatchObject({ ok: true, live: true, changed: true });
+}
+
 test("program, structure, city and calculator pages still load after the rates job runs", async ({ request }) => {
   for (const p of PAGES) expect((await request.get(p)).status(), `${p} before the rates job`).toBe(200);
 
   for (let run = 1; run <= 2; run++) {
-    const cron = await request.get("/api/cron/rates", { headers: CRON_AUTH });
-    expect(cron.status(), "rates job").toBe(200);
+    await runRatesJob(request);
     for (const visit of ["first", "second"]) {
       for (const p of PAGES) expect((await request.get(p)).status(), `${p}, ${visit} visit after rates job ${run}`).toBe(200);
     }
@@ -31,8 +41,7 @@ const isPrivate = (cacheControl: string | undefined) => /private|no-store/.test(
 
 test("pages stay cacheable static HTML after the rates job runs", async ({ request }) => {
   for (const p of PAGES) await request.get(p);
-  const cron = await request.get("/api/cron/rates", { headers: CRON_AUTH });
-  expect(cron.status(), "rates job").toBe(200);
+  await runRatesJob(request);
   for (const p of PAGES) {
     const res = await request.get(p);
     expect(res.status(), p).toBe(200);

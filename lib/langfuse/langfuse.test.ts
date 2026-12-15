@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { langfuseConfigFromEnv, LangfuseTracer, scrubForTrace } from "./index";
+import { awaitTraceFlush, flushTraces, langfuseConfigFromEnv, LangfuseTracer, MemoryTracer, scrubForTrace } from "./index";
 
 function capture() {
   const bodies: { url: string; auth: string; body: { batch: { type: string; body: Record<string, unknown> }[] } }[] = [];
@@ -51,5 +51,43 @@ describe("Langfuse tracer", () => {
     const t = new LangfuseTracer({ publicKey: "pk", secretKey: "sk", baseUrl: "https://lf.test", captureContent: false, fetch: (async () => { throw new Error("down"); }) as unknown as typeof fetch });
     t.trace({ name: "x" });
     await expect(t.flush()).resolves.toBeUndefined();
+  });
+});
+
+describe("trace flushing", () => {
+  /** A tracer whose flush takes `ms` to reach Langfuse. */
+  function slowTracer(ms: number, fail = false) {
+    const t = new MemoryTracer();
+    let done = 0;
+    t.flush = () => new Promise<void>((resolve, reject) => setTimeout(() => (done++, fail ? reject(new Error("ingestion down")) : resolve()), ms));
+    return { t, done: () => done };
+  }
+
+  it("waits on Vercel and outside the Next server, not on a long-lived Next server", () => {
+    expect(awaitTraceFlush({ NEXT_RUNTIME: "nodejs" })).toBe(false);
+    expect(awaitTraceFlush({ NEXT_RUNTIME: "nodejs", VERCEL: "1" })).toBe(true);
+    expect(awaitTraceFlush({ NEXT_RUNTIME: "nodejs", VERCEL_ENV: "production" })).toBe(true);
+    expect(awaitTraceFlush({ NEXT_RUNTIME: "edge" })).toBe(true);
+    // Scripts, evals, the scan worker and tests may exit right after: they wait.
+    expect(awaitTraceFlush({})).toBe(true);
+    expect(awaitTraceFlush()).toBe(true);
+  });
+
+  it("returns before a background flush finishes, and waits for an awaited one", async () => {
+    const background = slowTracer(50);
+    await flushTraces(background.t, false);
+    expect(background.done()).toBe(0);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(background.done()).toBe(1);
+
+    const awaited = slowTracer(20);
+    await flushTraces(awaited.t, true);
+    expect(awaited.done()).toBe(1);
+  });
+
+  it("never throws, awaited or not", async () => {
+    await expect(flushTraces(slowTracer(1, true).t, true)).resolves.toBeUndefined();
+    await expect(flushTraces(slowTracer(1, true).t, false)).resolves.toBeUndefined();
+    await new Promise((r) => setTimeout(r, 10));
   });
 });

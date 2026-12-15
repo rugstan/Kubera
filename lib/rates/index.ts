@@ -31,7 +31,10 @@ export type MarketSnapshot = {
 };
 
 // FRED publishes these series as keyless CSV. They update once per business
-// day, so a 15-minute cache is ample and keeps us well inside fair use.
+// day. Pages read them through getMarketSnapshot's cache (the "rates" cacheLife
+// profile in next.config.ts, an hour); the rates cron (app/api/cron/rates)
+// fetches them fresh every 15 minutes and refreshes that cache only when they
+// changed, which keeps us well inside fair use.
 const SERIES: Record<keyof Benchmarks, string> = {
   fiveYear: "DGS5",
   tenYear: "DGS10",
@@ -41,10 +44,23 @@ const SERIES: Record<keyof Benchmarks, string> = {
 
 type Observation = { date: string; value: number };
 
+const FRED_ORIGIN = "https://fred.stlouisfed.org";
+
+/**
+ * Where the series are read from: FRED, unless FRED_BASE_URL points elsewhere
+ * (tests and proxies only: the e2e suite serves fixed figures from
+ * e2e/fred-stub.mjs). Only https, or plain http on localhost, is accepted.
+ */
+export function fredBaseUrl(env: Record<string, string | undefined> = process.env): string {
+  const raw = env.FRED_BASE_URL?.trim().replace(/\/+$/, "");
+  if (raw && (/^https:\/\/[^/]+/.test(raw) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(raw))) return raw;
+  return FRED_ORIGIN;
+}
+
 async function fetchFredSeries(id: string): Promise<Observation[]> {
   const since = new Date(Date.now() - 21 * 86_400_000).toISOString().slice(0, 10);
   const res = await fetch(
-    `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${id}&cosd=${since}`,
+    `${fredBaseUrl()}/graph/fredgraph.csv?id=${id}&cosd=${since}`,
     { signal: AbortSignal.timeout(4_000) },
   );
   if (!res.ok) throw new Error(`FRED ${id}: HTTP ${res.status}`);
@@ -101,12 +117,27 @@ export function buildTicker(b: Benchmarks, changes: Partial<Record<keyof Benchma
   ];
 }
 
-/** Benchmarks plus derived program rates, cached for 15 minutes and tagged so the cron can refresh it. */
+/**
+ * Benchmarks plus derived program rates, cached (the "rates" profile, an hour)
+ * and tagged so the rates cron can refresh it as soon as FRED publishes.
+ *
+ * A snapshot with fallback figures (FRED unreachable while this rendered) is
+ * cached for minutes only: the cron never refreshes the tag for a fallback
+ * (it only compares live figures), so under the hourly profile the pages
+ * would keep showing indicative values for up to an hour after FRED is back.
+ */
 export async function getMarketSnapshot(): Promise<MarketSnapshot> {
   "use cache";
-  cacheLife("rates");
   cacheTag("rates");
+  const snap = await fetchMarketSnapshot();
+  // One cacheLife call per run (next/cache, "Conditional cache lifetimes").
+  if (snap.live) cacheLife("rates");
+  else cacheLife("minutes");
+  return snap;
+}
 
+/** The same snapshot read straight from FRED, bypassing the cache (the rates cron). */
+export async function fetchMarketSnapshot(): Promise<MarketSnapshot> {
   const keys = Object.keys(SERIES) as (keyof Benchmarks)[];
   const results = await Promise.allSettled(keys.map((k) => fetchFredSeries(SERIES[k])));
 
@@ -132,4 +163,18 @@ export async function getMarketSnapshot(): Promise<MarketSnapshot> {
   // A fallback figure has no market date of its own, so a snapshot that uses
   // any carries the date the fallbacks were set rather than a fresh-looking one.
   return { benchmarks, items: buildTicker(benchmarks, changes), asOf: live && asOf ? asOf : FALLBACK_BENCHMARKS_AS_OF, live };
+}
+
+/** A rate_snapshots row as stored by the rates cron. */
+export type StoredSnapshot = { as_of: string; live: boolean; benchmarks: Partial<Record<keyof Benchmarks, number | string>> | null };
+
+/**
+ * True when a stored snapshot carries the same date, live flag and benchmark
+ * values as `snap`. Everything the pages show (the ticker, /rates, the
+ * calculators) is derived from these, so the rates cron refreshes them only
+ * when this is false.
+ */
+export function sameSnapshot(stored: StoredSnapshot, snap: MarketSnapshot): boolean {
+  if (String(stored.as_of).slice(0, 10) !== snap.asOf || stored.live !== snap.live) return false;
+  return (Object.keys(SERIES) as (keyof Benchmarks)[]).every((k) => Number(stored.benchmarks?.[k]) === snap.benchmarks[k]);
 }

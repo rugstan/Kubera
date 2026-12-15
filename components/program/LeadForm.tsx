@@ -50,6 +50,7 @@ export function LeadForm({ family, slug }: { family: ProgramFamily; slug: string
       fields: LEAD_FIELDS,
       labels: { loanAmount: "Loan amount", email: "Email", phone: "Phone", firstName: "First name", lastName: "Last name", assetType: "Property type", transaction: "Transaction", timelineDays: "Timing" },
       contactEmail: site.email,
+      contactPhone: site.phone,
     });
     setSubmitting(false);
     if (result.ok) {

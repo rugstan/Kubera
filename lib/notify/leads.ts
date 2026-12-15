@@ -23,7 +23,8 @@ export interface LeadSource {
 
 type Row = Record<string, unknown>;
 
-function toLead(r: Row): LeadRecord {
+/** Maps a `leads` row read with LEAD_COLUMNS. */
+export function toLead(r: Row): LeadRecord {
   const contact = (r.contact ?? {}) as Record<string, unknown>;
   const intake = (r.intake ?? {}) as Record<string, unknown>;
   return {
@@ -42,13 +43,14 @@ function toLead(r: Row): LeadRecord {
   };
 }
 
-const COLUMNS = "id, created_at, urgency_tier, primary_program, loan_amount, intake, contact";
+/** The `leads` columns toLead reads. */
+export const LEAD_COLUMNS = "id, created_at, urgency_tier, primary_program, loan_amount, intake, contact";
 
 export class SupabaseLeadSource implements LeadSource {
   constructor(private readonly db: SupabaseClient) {}
 
   async get(id: string) {
-    const { data, error } = await this.db.from("leads").select(COLUMNS).eq("id", id).maybeSingle();
+    const { data, error } = await this.db.from("leads").select(LEAD_COLUMNS).eq("id", id).maybeSingle();
     if (error) throw new Error(`lead lookup failed: ${error.message}`);
     return data ? toLead(data) : null;
   }
@@ -56,7 +58,7 @@ export class SupabaseLeadSource implements LeadSource {
   async recentTier1(sinceIso: string) {
     const { data, error } = await this.db
       .from("leads")
-      .select(COLUMNS)
+      .select(LEAD_COLUMNS)
       .eq("urgency_tier", "TIER_1_INSTITUTIONAL_HOT")
       .gte("created_at", sinceIso)
       .order("created_at", { ascending: true })

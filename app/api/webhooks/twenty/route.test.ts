@@ -5,12 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 // Emulates the unique index on crm_events.dedupe_key: a duplicate key answers 23505.
+// `outage` makes the next inserts fail the way an unreachable database does.
 type Row = Record<string, unknown> & { dedupe_key: string };
 const rows: Row[] = [];
+const db = vi.hoisted(() => ({ outage: 0 }));
 vi.mock("@/lib/supabase/server", () => ({
   supabaseAdmin: () => ({
     from: () => ({
       insert: async (row: Row) => {
+        if (db.outage > 0) {
+          db.outage--;
+          return { error: { code: "PGRST000", message: "Could not connect with the database" } };
+        }
         if (rows.some((r) => r.dedupe_key === row.dedupe_key)) return { error: { code: "23505", message: "duplicate key" } };
         rows.push(row);
         return { error: null };
@@ -39,6 +45,7 @@ function post(body: string, opts: { timestamp?: string; secret?: string; signatu
 
 beforeEach(() => {
   rows.length = 0;
+  db.outage = 0;
   vi.stubEnv("TWENTY_WEBHOOK_SECRET", SECRET);
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -73,6 +80,22 @@ describe("POST /api/webhooks/twenty", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ event_name: "person.updated", dedupe_key: createHash("sha256").update(`${timestamp}:${body}`).digest("hex") });
     expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it("answers 500 when the event could not be stored, so Twenty retries, and stores the retry once", async () => {
+    const body = event();
+    const timestamp = String(Date.now());
+    db.outage = 1;
+    const failed = await post(body, { timestamp });
+    expect(failed.status).toBe(500);
+    expect(await failed.json()).toEqual({ error: "Event not stored" });
+    expect(rows).toHaveLength(0);
+    expect(console.error).toHaveBeenCalledWith("crm event insert failed", "Could not connect with the database");
+
+    // Twenty redelivers the same signed event: stored now, then a duplicate is still a 200.
+    expect((await post(body, { timestamp })).status).toBe(200);
+    expect((await post(body, { timestamp })).status).toBe(200);
+    expect(rows).toHaveLength(1);
   });
 
   it("stores a different event separately", async () => {

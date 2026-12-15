@@ -126,6 +126,7 @@ export function Qualifier() {
       fields: FIELD_NAMES,
       labels: { loanAmount: "Loan amount", noi: "NOI", email: "Email", phone: "Phone", firstName: "First name", lastName: "Last name" },
       contactEmail: site.email,
+      contactPhone: site.phone,
     });
     setSubmitting(false);
     if (result.ok) {

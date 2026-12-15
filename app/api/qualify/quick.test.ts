@@ -11,7 +11,6 @@ const state = vi.hoisted(() => ({
   pushLead: vi.fn(async (..._args: unknown[]) => ({ personId: "person-1", opportunityId: "opp-1" })),
 }));
 
-const LEAD = "0d6f2a6e-5c1b-4b8e-9d2f-6f1a2b3c4d5e";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/supabase/server", () => {
@@ -19,7 +18,8 @@ vi.mock("@/lib/supabase/server", () => {
     from: (table: string) => ({
       insert: (row: Record<string, unknown>) => {
         state.inserts.push({ table, row });
-        return { select: () => ({ single: async () => ({ data: { id: LEAD }, error: null }) }) };
+        // The route chooses the lead id; the database echoes it.
+        return { select: () => ({ single: async () => ({ data: { id: row.id }, error: null }) }) };
       },
       update: (patch: Record<string, unknown>) => {
         state.updates.push({ table, patch });
@@ -131,7 +131,8 @@ describe("POST /api/qualify with the financing-page form (kind: quick)", () => {
     const res = await qualify.POST(request(quickBody()));
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.leadId).toBe(LEAD);
+    expect(body.leadId).toBe(leadRow()!.id);
+    expect(body.leadId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     // No automated result and no upload token: an advisor reviews every financing-page lead.
     expect(body.result).toEqual(humanReviewSummary());
     expect(body.uploadToken).toBeNull();
@@ -160,7 +161,7 @@ describe("POST /api/qualify with the financing-page form (kind: quick)", () => {
     await qualify.POST(request(quickBody()));
     expect(ledger.events).toHaveLength(1);
     const event = ledger.events[0]!;
-    expect(event).toMatchObject({ form: "qualifier", textVersion: CURRENT_CONSENT.qualifier, email: "pat@example.com", page: "/financing/office-loans", leadId: LEAD });
+    expect(event).toMatchObject({ form: "qualifier", textVersion: CURRENT_CONSENT.qualifier, email: "pat@example.com", page: "/financing/office-loans", leadId: leadRow()!.id });
     expect(event.channels).toEqual(CONSENT_TEXTS[CURRENT_CONSENT.qualifier].channels);
   });
 

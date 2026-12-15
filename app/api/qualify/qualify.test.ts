@@ -24,7 +24,8 @@ vi.mock("@/lib/supabase/server", () => {
     from: (table: string) => ({
       insert: (row: Record<string, unknown>) => {
         state.inserts.push({ table, row });
-        return { select: () => ({ single: async () => ({ data: { id: "6f1b5c1e-2a8e-4c39-9a55-3d3c1b7f2a10" }, error: null }) }) };
+        // The route chooses the lead id; the database echoes it.
+        return { select: () => ({ single: async () => ({ data: { id: row.id }, error: null }) }) };
       },
       update: () => ({ eq: async () => ({ error: null }) }),
     }),
@@ -168,7 +169,7 @@ describe("POST /api/qualify with advisor-only handling", () => {
     expect(jevCalls()).toHaveLength(0);
     expect(body.result).toEqual(humanReviewSummary());
     expect(body.result).toMatchObject({ qualified: false, program: null, indicativeLoan: 0, indicativeRatePct: null });
-    expect(body.leadId).toBe(LEAD);
+    expect(body.leadId).toBe(state.inserts.find((i) => i.table === "leads")!.row.id);
 
     // Stored for an advisor with no decision.
     const lead = state.inserts.find((i) => i.table === "leads")!.row;

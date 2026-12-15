@@ -52,6 +52,22 @@ describe("/api/inngest", () => {
     ]);
   });
 
+  it("leaves the scheduled-job relay out with CRON_RELAY=off, and keeps the workflows", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.resetModules();
+    vi.stubEnv("CRON_RELAY", "off");
+    try {
+      const { workflowFunctions } = await import("@/lib/workflows/server");
+      const ids = workflowFunctions().map((f) => f.id());
+      expect(ids.filter((id) => id.startsWith("cron-"))).toEqual([]);
+      expect(ids).toEqual(["outbound-action", "mail-poll", "inbound-mail", "document-extract", "spreads-recalculate", "crm-mail-routed", "lender-term-sheets", "speed-to-lead", "outreach-sweep", "intel-weekly", "prospect-scan", "prospect-outreach-settle"]);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
   it("drops events (without throwing) when no event key is set", async () => {
     for (const k of ENV_KEYS) delete process.env[k];
     vi.spyOn(console, "warn").mockImplementation(() => {});

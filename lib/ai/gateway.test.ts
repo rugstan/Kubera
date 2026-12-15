@@ -194,6 +194,31 @@ describe("gateway behavior", () => {
     expect(tracer.generations[0]).toMatchObject({ level: "ERROR", statusMessage: "TypeError" });
   });
 
+  it("waits for the trace flush on serverless and sends it in the background on a long-lived server", async () => {
+    const run = async (awaitFlush: boolean) => {
+      const tracer = new MemoryTracer();
+      let flushed = false;
+      tracer.flush = () => new Promise<void>((resolve) => setTimeout(() => ((flushed = true), resolve()), 60));
+      const gateway = createGateway({ providers: { anthropic: new FakeModelProvider("anthropic", { text: "ok" }) }, tracer, awaitFlush });
+      const res = await gateway.complete({ model: MODELS.claudeBulk, purpose: "classification", messages: [{ role: "user", content: "hi" }], maxTokens: 10 });
+      return { res, flushedOnReturn: flushed, settled: () => new Promise((r) => setTimeout(r, 90)).then(() => flushed) };
+    };
+    const vps = await run(false);
+    expect(vps.res.text).toBe("ok");
+    expect(vps.flushedOnReturn).toBe(false);
+    expect(await vps.settled()).toBe(true);
+
+    const vercel = await run(true);
+    expect(vercel.flushedOnReturn).toBe(true);
+  });
+
+  it("a failing background flush never fails the call", async () => {
+    const tracer = new MemoryTracer();
+    tracer.flush = () => Promise.reject(new Error("ingestion down"));
+    const gateway = createGateway({ providers: { anthropic: new FakeModelProvider("anthropic", { text: "ok" }) }, tracer, awaitFlush: false });
+    await expect(gateway.complete({ model: MODELS.claudeBulk, purpose: "classification", messages: [{ role: "user", content: "hi" }], maxTokens: 10 })).resolves.toMatchObject({ text: "ok" });
+  });
+
   it("records failed calls as error generations and rethrows", async () => {
     const { gateway, anthropic, tracer } = setup();
     anthropic.reply(() => {
