@@ -74,15 +74,34 @@ export async function seriousViolations(page: Page, context?: string) {
   // panel entrance, hydration) reads as low contrast under a loaded parallel run.
   // Turn motion off, then wait until nothing is animating and the active tab
   // panel, with every ancestor, is fully opaque.
+  //
+  // It also measures geometry: what scrolls under the sticky staff header is
+  // part of its text's background and a neighbour of every target there. A
+  // smooth scroll is not a Web Animation, and emulating reduced motion does not
+  // stop one already running, so wait until the scroll position has held still
+  // for 150ms. A client navigation removes <title> until the new page's
+  // metadata streams in (a few hundred ms after the new content is visible), so
+  // wait for the title too, and for web fonts, which set text and target sizes.
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.waitForFunction(() => {
-    if (document.getAnimations().some((a) => a.playState === "running")) return false;
-    const panel = document.querySelector('[role="tabpanel"]:not([hidden])');
-    for (let el: Element | null = panel; el; el = el.parentElement) {
-      if (Number(getComputedStyle(el).opacity) < 1) return false;
-    }
-    return true;
-  });
+  await page.waitForFunction(
+    (token) => {
+      const w = window as unknown as { __axeSettle?: { token: number; at: string; since: number } };
+      const now = performance.now();
+      const at = `${window.scrollX},${window.scrollY}`;
+      if (w.__axeSettle?.token !== token || w.__axeSettle.at !== at) w.__axeSettle = { token, at, since: now };
+      if (now - w.__axeSettle.since < 150) return false;
+      if (document.fonts.status !== "loaded") return false;
+      if (!document.title.trim()) return false;
+      if (document.getAnimations().some((a) => a.playState === "running")) return false;
+      const panel = document.querySelector('[role="tabpanel"]:not([hidden])');
+      for (let el: Element | null = panel; el; el = el.parentElement) {
+        if (Number(getComputedStyle(el).opacity) < 1) return false;
+      }
+      return true;
+    },
+    Math.random(),
+    { polling: "raf" },
+  );
   await page.addScriptTag({ path: path.resolve(import.meta.dirname, "../node_modules/axe-core/axe.min.js") });
   const results = await page.evaluate(
     async ({ context }) => {

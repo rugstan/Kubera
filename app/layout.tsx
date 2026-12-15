@@ -27,7 +27,13 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    // globals.css sets `scroll-behavior: smooth` for in-page anchor links. Since
+    // Next.js 16 the router keeps that during route transitions unless this
+    // attribute is set, so every navigation and server-action redirect
+    // animated the page up to the new segment for half a second or more, with
+    // content sliding under the translucent staff header while it moved. With
+    // the attribute, transitions scroll instantly; anchors stay smooth.
+    <html lang="en" data-scroll-behavior="smooth">
       <body className="min-h-dvh">
         <SkipLink />
         <MotionProvider>
