@@ -28,6 +28,8 @@ const BOX_NUM = [
   "recordVersion",
 ];
 const QUOTE_NUM = ["allInRatePct"];
+/** Rows per page when reading whole tables (stays under any PostgREST max-rows cap: the next page starts after what came back). */
+const PAGE = 1000;
 
 function fail(error: { message: string } | null, what: string): void {
   if (!error) return;
@@ -41,13 +43,28 @@ const quote = (r: Row) => fromRow<Quote>(r, QUOTE_NUM);
 export class SupabaseLenderMatchStore implements LenderMatchStore {
   constructor(private readonly db: SupabaseClient) {}
 
+  /** Reads every page of a query; each page starts after the rows the last one returned, so a server-side cap cannot skip rows. */
+  private async selectAll(build: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>, what: string): Promise<Row[]> {
+    const out: Row[] = [];
+    for (let from = 0; ; ) {
+      const { data, error } = await build(from, from + PAGE - 1);
+      fail(error, what);
+      const rows = (data ?? []) as Row[];
+      if (!rows.length) return out;
+      out.push(...rows);
+      from += rows.length;
+    }
+  }
+
+  /** Every matching box, in label order (id breaks ties so pages never overlap or skip). */
   async listBoxes(opts: { status?: CreditBox["status"]; lenderId?: string } = {}): Promise<CreditBox[]> {
-    let q = this.db.from("credit_boxes").select("*").order("label").limit(1_000);
-    if (opts.status) q = q.eq("status", opts.status);
-    if (opts.lenderId) q = q.eq("lender_id", opts.lenderId);
-    const { data, error } = await q;
-    fail(error, "list credit_boxes");
-    return ((data ?? []) as Row[]).map(box);
+    const rows = await this.selectAll((from, to) => {
+      let q = this.db.from("credit_boxes").select("*");
+      if (opts.status) q = q.eq("status", opts.status);
+      if (opts.lenderId) q = q.eq("lender_id", opts.lenderId);
+      return q.order("label").order("id").range(from, to);
+    }, "list credit_boxes");
+    return rows.map(box);
   }
 
   async getBox(id: string): Promise<CreditBox | null> {
