@@ -160,12 +160,19 @@ export function validateAiIntake(raw: unknown, opts: { lenderNames?: readonly st
 
 const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
+/** A lender's name as it might appear in a question: as listed, and without a "(…)" note or a corporate suffix. */
+function nameVariants(name: string): string[] {
+  const plain = normalize(name.replace(/\([^)]*\)/g, " "));
+  const bare = plain.replace(/\b(llc|inc|corp|corporation|co|company|lp|llp|n a|na|ltd)$/g, "").trim();
+  return [normalize(name), plain, bare].filter((n) => n.length >= 4);
+}
+
 /**
  * Keeps at most MAX_QUESTIONS short, distinct questions. Drops any that read as
  * a lending commitment (the compliance guardrails) or name a panel lender.
  */
 export function cleanQuestions(questions: readonly string[], lenderNames: readonly string[] = []): string[] {
-  const names = lenderNames.map(normalize).filter((n) => n.length >= 3);
+  const names = [...new Set(lenderNames.flatMap(nameVariants))];
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of questions) {

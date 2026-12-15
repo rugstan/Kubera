@@ -186,3 +186,9 @@ describe("readLoanWithAi rate limit", () => {
     expect(checked).toBe(0);
   });
 });
+
+describe("cleanQuestions lender names", () => {
+  it("matches a lender listed with a note or a corporate suffix", () => {
+    expect(cleanQuestions(["Should Sample Private Fund see it?", "Is Ready Capital a fit?", "What is the occupancy?"], ["Sample Private Fund (demo)", "Ready Capital LLC"])).toEqual(["What is the occupancy?"]);
+  });
+});
