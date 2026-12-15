@@ -148,6 +148,36 @@ describe("parseLoanDescription", () => {
     expect(parseLoanDescription(text).profile.propertyState).toBeNull();
   });
 
+  it.each([
+    // The property's location beats a sponsor or entity mention, and CRE abbreviations are not states.
+    ["120-unit IL/AL community in Texas, HUD 232", "TX"],
+    ["Single-asset Delaware LLC owns a 200-unit apartment complex in Phoenix, $20M agency refi", "AZ"],
+    ["Apartments in LA, $5M bridge", "CA"],
+    ["The property is in LA County", "CA"],
+    ["Retail on Michigan Avenue in Chicago, $6M bank loan", "IL"],
+    ["California-based sponsor buying a 90-unit apartment building in Nevada", "NV"],
+    ["Texas-based sponsor buying a hotel in Oklahoma City", "OK"],
+    ["$5M 24 MO BRIDGE ON A HOTEL IN TEXAS", "TX"],
+    ["Sponsor based in Texas, property in Ohio", "OH"],
+    ["Delaware statutory trust buying a retail center in Georgia", "GA"],
+    ["IL and AL units in Indiana", "IN"],
+    ["Shreveport, LA", "LA"],
+    ["St. Louis, MO", "MO"],
+    ["Kansas City, MO apartments", "MO"],
+    ["Portland, OR retail", "OR"],
+    ["Ann Arbor, MI office", "MI"],
+    ["L.A. multifamily, $5M bridge", "CA"],
+  ])("reads the property's state from %j", (text, code) => {
+    expect(parseLoanDescription(text).profile.propertyState).toBe(code);
+  });
+
+  it.each(["Borrower is a single-asset Delaware LLC", "Plaza de la Reina retail", "LA", "120-unit IL/AL community", "$5M 24 MO bridge", "Sponsor is a Texas investor group", "Office on Michigan Ave"])(
+    "reads no state from a sponsor, entity, street or abbreviation: %j",
+    (text) => {
+      expect(parseLoanDescription(text).profile.propertyState).toBeNull();
+    },
+  );
+
   it("prefers a named state over a city", () => {
     expect(
       parseLoanDescription("Indianapolis-based sponsor buying in Arkansas").profile.propertyState,

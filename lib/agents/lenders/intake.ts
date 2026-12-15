@@ -374,28 +374,77 @@ const CITIES: Readonly<Record<string, string>> = {
   "sioux falls": "SD",
 };
 
-/** Two-letter codes that are also ordinary words or abbreviations ("IN", "OR", "OK", "LA", "VA loan", "AL/MC"): only read after a comma or "in". */
-const AMBIGUOUS_CODES = new Set(["IN", "OR", "OK", "HI", "ME", "LA", "AL", "ID", "DE", "CO", "PA", "MA", "MD", "MS", "MT", "NE", "AR", "VA", "PR", "GU", "VI", "SD"]);
+/**
+ * Two-letter codes that are also ordinary words or CRE abbreviations ("IN",
+ * "OR", "OK", "VA loan", "IL/AL" for independent and assisted living, "24 MO"
+ * for months, "CO" for a certificate of occupancy): read only in capitals and
+ * right after "in" or after a comma that follows a place ("Denver, CO").
+ */
+const AMBIGUOUS_CODES = new Set(["IN", "OR", "OK", "HI", "ME", "LA", "AL", "IL", "MO", "MI", "OH", "ID", "DE", "CO", "PA", "MA", "MD", "MS", "MT", "NE", "AR", "VA", "PR", "GU", "VI", "SD"]);
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const alternation = (words: readonly string[]) => [...words].sort((a, b) => b.length - a.length).map(escapeRe).join("|");
 const STATE_NAME_RE = new RegExp(`\\b(${alternation(Object.keys(STATE_NAMES))})\\b`, "gi");
 const CITY_RE = new RegExp(`(?<![\\w.])(${alternation(Object.keys(CITIES))})(?![\\w])`, "gi");
+// "LA" (in capitals) after "in", or next to "County" or a property type, is Los Angeles; after "Shreveport," it is Louisiana.
+const LA_RE = /\b(?:LA|L\.A\.)(?![\w])/g;
+const LOS_ANGELES_AFTER = /^\s+(?:county|apartments?|multi[- ]?family|hotels?|office|retail|industrial|area|metro|market)\b/i;
 
+/** Where the property is: "in Texas", "located in PA", "in Austin, Texas". */
+const LOCATION_BEFORE = /\b(?:in|near|outside(?:\s+of)?)\s+(?:the\s+(?:state|city)\s+of\s+)?$/i;
+/** A state right after "<place>, ": "Austin, Texas", "Denver, CO". */
+const AFTER_PLACE_COMMA = /[A-Za-z.]\s*,\s*$/;
+/** Where the borrower is from, not where the property is: "based in Texas". */
+const SPONSOR_BEFORE = /\b(?:based|headquartered|incorporated|organized|formed|domiciled|registered)\s+(?:in|out of)\s+(?:the\s+state\s+of\s+)?$/i;
+/** A sponsor, an entity or a street: "Texas-based", "Delaware LLC", "Texas investor group", "Michigan Avenue". */
+const NOT_A_LOCATION_AFTER =
+  /^(?:\s*-\s*|\s+)based\b|^\s+(?:llc|l\.l\.c\.?|lp|l\.p\.|llp|inc\.?|corp\.?|corporation|limited|ltd\.?|statutory trust|dst|trust|partnership|company|entity|sponsor|investors?|borrower|owner|developer|group|fund)\b|^\s+(?:avenue|ave\.?|street|st\.|boulevard|blvd\.?|road|rd\.?|drive|dr\.?|lane|ln\.?|parkway|pkwy\.?|highway|hwy\.?)(?![\w])/i;
+
+type StateHit = { at: number; code: string; located: boolean };
+
+/**
+ * The property's state. A state or city introduced as the property's location
+ * ("in Texas", "in Phoenix", "Austin, Texas") wins over one mentioned in
+ * passing, and states win over cities within each. Sponsor and entity mentions
+ * ("California-based sponsor", "a Delaware LLC") and street names are skipped.
+ */
 function findState(text: string): string | null {
-  // "Washington, DC" is DC; "Kansas City" names no single state.
-  const t = text.replace(/\bwashington,?\s*d\.?\s?c\.?(?![a-z])/gi, " District of Columbia ").replace(/\bkansas city\b/gi, " ");
-  const explicit: { at: number; code: string }[] = [];
-  for (const m of t.matchAll(STATE_NAME_RE)) explicit.push({ at: m.index, code: STATE_NAMES[m[1]!.toLowerCase()]! });
+  // "Washington, DC" is DC; "Kansas City" names no single state on its own ("Kansas City, MO" does).
+  const t = text.replace(/\bwashington,?\s*d\.?\s?c\.?(?![a-z])/gi, " District of Columbia ").replace(/\bkansas city\b/gi, "city");
+  const before = (at: number) => t.slice(Math.max(0, at - 40), at);
+  const isLocation = (at: number) => LOCATION_BEFORE.test(before(at)) && !SPONSOR_BEFORE.test(before(at));
+  const skip = (at: number, end: number) => SPONSOR_BEFORE.test(before(at)) || NOT_A_LOCATION_AFTER.test(t.slice(end, end + 30));
+
+  const states: StateHit[] = [];
+  for (const m of t.matchAll(STATE_NAME_RE)) {
+    if (skip(m.index, m.index + m[0].length)) continue;
+    states.push({ at: m.index, code: STATE_NAMES[m[1]!.toLowerCase()]!, located: isLocation(m.index) || AFTER_PLACE_COMMA.test(before(m.index)) });
+  }
   for (const m of t.matchAll(/\b([A-Z]{2})\b/g)) {
     const code = m[1]!;
-    if (!US_STATES.has(code)) continue;
-    if (AMBIGUOUS_CODES.has(code) && !/(?:,\s*|\bin\s+)$/i.test(t.slice(Math.max(0, m.index - 6), m.index))) continue;
-    explicit.push({ at: m.index, code });
+    const end = m.index + 2;
+    if (!US_STATES.has(code) || skip(m.index, end)) continue;
+    // "IL/AL", "AL/MC": care levels, not states.
+    if (t[m.index - 1] === "/" || t[end] === "/") continue;
+    const located = isLocation(m.index) || AFTER_PLACE_COMMA.test(before(m.index));
+    if (AMBIGUOUS_CODES.has(code) && !located) continue;
+    // "in LA" is Los Angeles (read as a city below); "Shreveport, LA" is Louisiana.
+    if (code === "LA" && !AFTER_PLACE_COMMA.test(before(m.index))) continue;
+    states.push({ at: m.index, code, located });
   }
-  if (explicit.length) return explicit.sort((a, b) => a.at - b.at)[0]!.code;
-  for (const m of t.matchAll(CITY_RE)) return CITIES[m[1]!.toLowerCase()] ?? null;
-  return null;
+
+  const cities: StateHit[] = [];
+  for (const m of t.matchAll(CITY_RE)) {
+    if (skip(m.index, m.index + m[0].length)) continue;
+    cities.push({ at: m.index, code: CITIES[m[1]!.toLowerCase()]!, located: isLocation(m.index) });
+  }
+  for (const m of t.matchAll(LA_RE)) {
+    if (AFTER_PLACE_COMMA.test(before(m.index))) continue;
+    if (isLocation(m.index) || LOS_ANGELES_AFTER.test(t.slice(m.index + m[0].length))) cities.push({ at: m.index, code: "CA", located: isLocation(m.index) });
+  }
+
+  const first = (hits: StateHit[]) => hits.sort((a, b) => a.at - b.at)[0]?.code ?? null;
+  return first(states.filter((h) => h.located)) ?? first(cities.filter((h) => h.located)) ?? first(states) ?? first(cities);
 }
 
 // ---------------------------------------------------------------------------
