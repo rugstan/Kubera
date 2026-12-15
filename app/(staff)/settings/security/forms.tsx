@@ -131,13 +131,13 @@ export function UsernameForm({ current }: { current: string | null }) {
         </p>
       ) : null}
       <div>
-        <label htmlFor="username" className="field-label">
+        <label htmlFor="new-username" className="field-label">
           Username
         </label>
         <input
           key={state.username ?? current ?? ""}
           ref={input}
-          id="username"
+          id="new-username"
           name="username"
           type="text"
           autoComplete="username"
