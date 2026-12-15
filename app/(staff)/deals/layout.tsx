@@ -23,10 +23,13 @@ export default function DealDeskLayout({ children }: { children: React.ReactNode
             Corin deal desk
           </Link>
           <nav aria-label="Deal desk">
+            {/* Each link is a 24px-tall box (WCAG 2.2 SC 2.5.8). As bare inline
+                text they were 17px and passed only on spacing, which a
+                neighbouring target, such as the sticky staff nav, can take away. */}
             <ul className="flex flex-wrap gap-4 text-sm">
               {NAV.map((n) => (
                 <li key={n.href}>
-                  <Link className="text-titanium hover:text-ink" href={n.href}>
+                  <Link className="inline-flex min-h-6 items-center text-titanium hover:text-ink" href={n.href}>
                     {n.label}
                   </Link>
                 </li>
