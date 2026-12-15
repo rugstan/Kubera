@@ -9,7 +9,15 @@ Use this when a staff member cannot sign in, is signing in for the first time, h
 
 A password alone never sets up an authenticator. If the account has none (a new account, or one whose authenticator an administrator removed), `/mfa` sends the person to **Set up or reset your password**: the emailed code proves the mailbox, and only that session may set up an authenticator.
 
-A wrong password, an unknown username or email and an account with no password all get the same answer: "That username or password is not right." Attempts are limited to 10 per address and 5 per username or email in 15 minutes (a username and its email share the count). Borrowers and partners who try `/login` are signed out again and sent to the portal, which they open with their secure link.
+A wrong password, an unknown username or email and an account with no password all get the same answer: "That username or password is not right." Every failed attempt takes at least 600 ms to answer (`FAILED_SIGN_IN_MIN_MS` in `lib/auth/flows.ts`), so the response time does not show whether the account exists. Borrowers and partners who try `/login` are signed out again and sent to the portal, which they open with their secure link.
+
+### Attempt limits
+
+- Failed password sign-ins are limited to 10 per address and 5 per typed username or email in 15 minutes. A correct password does not count.
+- An IPv6 address counts as its whole /64, since one client usually holds all of it.
+- A username and its email have separate counts, so the limit never shows which username belongs to which email. Someone guessing can therefore try 5 times as the username and 5 times as the email (10 per account per 15 minutes).
+- When a limit is reached the form says "Too many attempts" and an `auth.sign_in_failed` row with reason `rate_limited` is recorded.
+- Remaining risk: anyone who knows a username or email can make 5 wrong attempts and lock that name out of password sign-in for up to 15 minutes. The other name still works, and so does **Set up or reset your password**, which has its own limits. If it keeps happening, the audit rows show the address hash.
 
 ## First sign-in, or a forgotten password
 

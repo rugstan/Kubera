@@ -42,6 +42,39 @@ export async function limited(key: string, limit: number, windowMs: number): Pro
   return !(await rateLimiter().limit(key, { limit, windowMs })).success;
 }
 
+/**
+ * Takes back the attempt `limited` just counted under `key`, for an attempt
+ * that should not count (a correct password). Counting first and releasing
+ * after, rather than checking and counting only failures, means parallel
+ * attempts cannot all slip under the limit. Best effort: a limiter error
+ * leaves the attempt counted.
+ */
+export async function releaseLimit(key: string, limit: number, windowMs: number): Promise<void> {
+  if (resolveAuthMode().mode === "fake") return;
+  try {
+    await rateLimiter().release?.(key, { limit, windowMs });
+  } catch (err) {
+    console.warn("[auth] rate limit release failed:", err instanceof Error ? err.message : err);
+  }
+}
+
+/**
+ * Every failed password sign-in (unknown username or email, wrong password,
+ * refused by a limit, an outage) takes at least this long to answer, so the
+ * response time does not tell an unknown identifier (no password check) from
+ * a known one (the identity provider's bcrypt check). A floor, not a fixed
+ * time: an identity provider slower than this still shows through.
+ */
+export const FAILED_SIGN_IN_MIN_MS = 600;
+
+/** Tests lower `minMs`; nothing else changes it. */
+export const failedSignInTiming = { minMs: FAILED_SIGN_IN_MIN_MS };
+
+export async function padFailedSignIn(startedAt: number): Promise<void> {
+  const wait = failedSignInTiming.minMs - (performance.now() - startedAt);
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+}
+
 export async function setPendingLogin(p: PendingLogin): Promise<void> {
   (await cookies()).set(LOGIN_COOKIE, encodePendingLogin(p), cookieOptions(LOGIN_COOKIE_MAX_AGE_SECONDS));
 }

@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { auditQuietly } from "@/lib/auth/audit";
 import { clearSessionCookie, requestFingerprint, requestRateKey, sessionForMutation, writeSessionCookie } from "@/lib/auth/dal";
-import { completeSignIn, emailKey, limited, readPendingLogin, setPendingLogin } from "@/lib/auth/flows";
+import { completeSignIn, emailKey, limited, padFailedSignIn, readPendingLogin, releaseLimit, setPendingLogin } from "@/lib/auth/flows";
 import { isAuthError } from "@/lib/auth/provider";
 import { authServices } from "@/lib/auth/server";
 import { renewStored, safeNextPath } from "@/lib/auth/session";
@@ -43,6 +43,15 @@ export type PasswordSignInState = {
 };
 
 export async function signInWithPasswordAction(_prev: PasswordSignInState, formData: FormData): Promise<PasswordSignInState> {
+  // A success redirects (throws) straight past the padding; every failure is
+  // padded to the same minimum time.
+  const startedAt = performance.now();
+  const answer = await attemptPasswordSignIn(formData);
+  await padFailedSignIn(startedAt);
+  return answer;
+}
+
+async function attemptPasswordSignIn(formData: FormData): Promise<PasswordSignInState> {
   const next = nextFrom(formData);
   const rawIdentifier = formData.get("identifier");
   const rawPassword = formData.get("password");
@@ -55,11 +64,23 @@ export async function signInWithPasswordAction(_prev: PasswordSignInState, formD
 
   const fp = await requestFingerprint();
   const idKey = emailKey(identifier);
-  if ((await limited(`auth:password:ip:${await requestRateKey()}`, 10, 15 * MIN)) || (await limited(`auth:password:id:${idKey}`, 5, 15 * MIN))) {
-    return { ...keep, error: "rate_limited" };
+  const failed = (reason: "invalid_credentials" | "rate_limited" | "unavailable", detail: { identifier?: string } = { identifier: idKey }) =>
+    auditQuietly(services.audit, { actorId: null, actorLabel: "Password sign-in", action: "auth.sign_in_failed", detail: { method: "password", reason, ...detail }, ...fp });
+
+  // Each attempt is counted up front against the address and against what was
+  // typed (a username and its email count separately, so the limit never ties
+  // one to the other), and taken back again if the password was right: only
+  // failures use up the budget.
+  const limits = [
+    { key: `auth:password:ip:${await requestRateKey()}`, limit: 10 },
+    { key: `auth:password:id:${idKey}`, limit: 5 },
+  ];
+  for (const l of limits) {
+    if (await limited(l.key, l.limit, 15 * MIN)) {
+      await failed("rate_limited", {});
+      return { ...keep, error: "rate_limited" };
+    }
   }
-  const failed = (reason: "invalid_credentials" | "rate_limited" | "unavailable") =>
-    auditQuietly(services.audit, { actorId: null, actorLabel: "Password sign-in", action: "auth.sign_in_failed", detail: { method: "password", reason, identifier: idKey }, ...fp });
 
   if (!identifier || !password || password.length > PASSWORD_MAX_CHARS) {
     await failed("invalid_credentials");
@@ -71,18 +92,18 @@ export async function signInWithPasswordAction(_prev: PasswordSignInState, formD
     email = await services.directory.emailForLogin(identifier);
   } catch (err) {
     console.error("[auth] username lookup failed:", err instanceof Error ? err.message : err);
+    await failed("unavailable");
     return { ...keep, error: "unavailable" };
   }
   if (!email) {
     await failed("invalid_credentials");
     return { ...keep, error: "invalid" };
   }
-  // A username and its email share the account's budget of attempts.
-  if (emailKey(email) !== idKey && (await limited(`auth:password:id:${emailKey(email)}`, 5, 15 * MIN))) return { ...keep, error: "rate_limited" };
 
   let destination: string;
   try {
     const session = await services.provider.signInWithPassword(email, password);
+    for (const l of limits) await releaseLimit(l.key, l.limit, 15 * MIN);
     destination = await completeSignIn(services, session, next);
   } catch (err) {
     if (!isAuthError(err)) throw err;

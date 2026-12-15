@@ -39,7 +39,7 @@ const { FakeAuthProvider } = await import("@/lib/auth/fake-provider");
 const { AuthError } = await import("@/lib/auth/provider");
 const { setAuthServices, sessionSigningKey } = await import("@/lib/auth/server");
 const { SESSION_COOKIE, LOGIN_COOKIE, decodeSession } = await import("@/lib/auth/session");
-const { emailKey, PORTAL_USE_LINK } = await import("@/lib/auth/flows");
+const { emailKey, PORTAL_USE_LINK, FAILED_SIGN_IN_MIN_MS, failedSignInTiming } = await import("@/lib/auth/flows");
 const { setRateLimiter, MemoryRateLimiter } = await import("@/lib/ratelimit");
 const { totp } = await import("@/lib/auth/totp");
 type AuthServicesT = import("@/lib/auth/server").AuthServices;
@@ -97,6 +97,7 @@ beforeEach(() => {
   audit = new MemoryAuditSink();
   useServices(new MemoryDirectory());
   setRateLimiter(new MemoryRateLimiter());
+  failedSignInTiming.minMs = 0;
   resetUsernameWarning();
   addPerson("pat@corin.test", ["broker"], { username: "pat.lee" });
   addPerson("borrower@corin.test", ["borrower"]);
@@ -174,9 +175,50 @@ describe("signInWithPasswordAction", () => {
     expect(jar.has(SESSION_COOKIE)).toBe(false);
   });
 
-  it("counts attempts by username against the account's email too", async () => {
-    for (let i = 0; i < 5; i++) await signIn("pat@corin.test", "wrong horse battery");
-    expect((await signIn("pat.lee", PASSWORD)).error).toBe("rate_limited");
+  it("keeps a username and its email on separate counts, so the limit does not tie one to the other", async () => {
+    for (let i = 0; i < 3; i++) expect((await signIn("pat@corin.test", "wrong horse battery")).error).toBe("invalid");
+    for (let i = 0; i < 3; i++) expect((await signIn("pat.lee", "wrong horse battery")).error).toBe("invalid");
+    for (let i = 0; i < 2; i++) await signIn("pat@corin.test", "wrong horse battery");
+    expect((await signIn("pat@corin.test", PASSWORD)).error).toBe("rate_limited");
+    expect(await redirectOf(signIn("pat.lee", PASSWORD))).toBe("/mfa?next=%2Fpipeline");
+  });
+
+  it("counts only failures: a correct password does not use up the budget", async () => {
+    for (let i = 0; i < 6; i++) expect(await redirectOf(signIn("pat@corin.test", PASSWORD))).toBe("/mfa?next=%2Fpipeline");
+    for (let i = 0; i < 4; i++) expect((await signIn("pat@corin.test", "wrong horse battery")).error).toBe("invalid");
+    expect(await redirectOf(signIn("pat@corin.test", PASSWORD))).toBe("/mfa?next=%2Fpipeline");
+    expect((await signIn("pat@corin.test", "wrong horse battery")).error).toBe("invalid");
+    expect((await signIn("pat@corin.test", PASSWORD)).error).toBe("rate_limited");
+  });
+
+  it("audits a refusal by the app's own limits, without the identifier", async () => {
+    for (let i = 0; i < 5; i++) await signIn("nobody.here", "wrong horse battery");
+    expect((await signIn("nobody.here", "wrong horse battery")).error).toBe("rate_limited");
+    const row = failures().at(-1);
+    expect(row?.detail).toEqual({ method: "password", reason: "rate_limited" });
+    expect(row?.ipHash).toEqual(expect.any(String));
+  });
+
+  it("takes at least FAILED_SIGN_IN_MIN_MS to answer any failure, so timing does not tell known accounts from unknown ones", async () => {
+    failedSignInTiming.minMs = FAILED_SIGN_IN_MIN_MS;
+    const timed = async (identifier: string, password: string) => {
+      const t0 = performance.now();
+      const answer = await signIn(identifier, password);
+      return { error: answer.error, ms: performance.now() - t0 };
+    };
+    for (const [identifier, password] of [
+      ["nobody.here", PASSWORD],
+      ["nobody@corin.test", PASSWORD],
+      ["pat.lee", "wrong horse battery"],
+      ["", ""],
+    ] as const) {
+      const { error, ms } = await timed(identifier, password);
+      expect(error).toBe("invalid");
+      expect(ms).toBeGreaterThanOrEqual(FAILED_SIGN_IN_MIN_MS - 5);
+    }
+    const t0 = performance.now();
+    await redirectOf(signIn("pat.lee", PASSWORD));
+    expect(performance.now() - t0).toBeLessThan(FAILED_SIGN_IN_MIN_MS);
   });
 
   it("limits attempts per address: the eleventh try in 15 minutes is refused", async () => {
