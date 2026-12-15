@@ -6,7 +6,7 @@ import type { ConstructionStore } from "@/lib/construction/store";
 import type { ConstructionProject, ConstructionReport } from "@/lib/construction/types";
 import type { DealDeskStore } from "@/lib/deals/store";
 import type { Deal } from "@/lib/deals/types";
-import type { LeadRecord, LeadSource } from "@/lib/notify/leads";
+import { LEAD_COLUMNS, toLead, type LeadRecord, type LeadSource } from "@/lib/notify/leads";
 import { SPEED_TIERS } from "./speed-to-lead";
 
 // What the chasers read. They never write to these records: a chaser only
@@ -56,69 +56,67 @@ export class MemorySources implements OutreachSources {
 
 const VENDOR_STATUSES: ReadonlySet<string> = new Set(["ordered", "in_progress", "revision_requested"]);
 const MAX_DEALS = 300;
+/** Upload states the document chaser leaves alone (uploadsInFlight). */
+const IN_FLIGHT: readonly ("pending_upload" | "scanning")[] = ["pending_upload", "scanning"];
 
 export type ComposedSourceDeps = {
-  checklists: ChecklistStore;
+  checklists: Pick<ChecklistStore, "itemsForDeals" | "conditionsForDeals" | "filesForDeals">;
   deals: Pick<DealDeskStore, "listDeals">;
-  construction?: Pick<ConstructionStore, "listProjects" | "listReports"> | null;
+  construction?: Pick<ConstructionStore, "listProjects" | "listReportsForProjects"> | null;
   leads: LeadSource;
-  /** Ids of Tier-1/2 leads created since a time (database query); omit and hotLeads is empty. */
-  hotLeadIds?: (sinceIso: string) => Promise<string[]>;
+  /** Tier-1/2 leads created since a time, oldest first (one database query); omit and hotLeads is empty. */
+  hotLeads?: (sinceIso: string) => Promise<LeadRecord[]>;
 };
 
+// Each reader makes a fixed handful of chunked queries (lib/supabase/batch.ts)
+// instead of one or more per deal, project or lead: the sweep runs every five
+// minutes over up to 300 deals. What the chasers receive is unchanged.
 export function composeSources(d: ComposedSourceDeps): OutreachSources {
   return {
     async activeDeals() {
       const deals = (await d.deals.listDeals({ openOnly: true, limit: MAX_DEALS })).filter((x) => x.status === "active");
-      const out: DealOutreachContext[] = [];
-      for (const deal of deals) {
-        const items = await d.checklists.itemsForDeal(deal.id);
-        if (items.length === 0) continue;
-        const [conditions, files] = await Promise.all([d.checklists.conditionsForDeal(deal.id), d.checklists.filesForDeal(deal.id)]);
-        out.push({
-          deal: { id: deal.id, title: deal.title, stage: deal.stage, status: deal.status, leadId: deal.leadId, closedOn: deal.closedOn, stageEnteredAt: deal.stageEnteredAt, propertyAddress: deal.propertyAddress },
-          items,
-          conditions,
-          uploadsInFlight: new Set(files.filter((f) => f.status === "pending_upload" || f.status === "scanning").map((f) => f.itemId)),
-        });
-      }
-      return out;
+      const itemsByDeal = await d.checklists.itemsForDeals(deals.map((deal) => deal.id));
+      // Deals without a checklist are skipped, so their conditions and files are never read.
+      const withItems = deals.filter((deal) => (itemsByDeal.get(deal.id) ?? []).length > 0);
+      const ids = withItems.map((deal) => deal.id);
+      const [conditionsByDeal, filesByDeal] = await Promise.all([d.checklists.conditionsForDeals(ids), d.checklists.filesForDeals(ids, { statuses: IN_FLIGHT })]);
+      return withItems.map((deal) => ({
+        deal: { id: deal.id, title: deal.title, stage: deal.stage, status: deal.status, leadId: deal.leadId, closedOn: deal.closedOn, stageEnteredAt: deal.stageEnteredAt, propertyAddress: deal.propertyAddress },
+        items: itemsByDeal.get(deal.id) ?? [],
+        conditions: conditionsByDeal.get(deal.id) ?? [],
+        uploadsInFlight: new Set((filesByDeal.get(deal.id) ?? []).map((f) => f.itemId)),
+      }));
     },
     async vendorOrders() {
       if (!d.construction) return [];
+      const projects = (await d.construction.listProjects()).filter((project) => project.phase === "pre_closing");
+      const reportsByProject = await d.construction.listReportsForProjects(projects.map((project) => project.id));
       const out: VendorOrderContext[] = [];
-      for (const project of await d.construction.listProjects()) {
-        if (project.phase !== "pre_closing") continue;
-        for (const report of await d.construction.listReports(project.id)) {
+      for (const project of projects) {
+        for (const report of reportsByProject.get(project.id) ?? []) {
           if (VENDOR_STATUSES.has(report.status)) out.push({ project, report });
         }
       }
       return out;
     },
     async hotLeads(sinceIso) {
-      if (!d.hotLeadIds) return [];
-      const leads: LeadRecord[] = [];
-      for (const id of await d.hotLeadIds(sinceIso)) {
-        const lead = await d.leads.get(id);
-        if (lead) leads.push(lead);
-      }
-      return leads;
+      return d.hotLeads ? d.hotLeads(sinceIso) : [];
     },
     lead: (id) => d.leads.get(id),
   };
 }
 
-/** Ids of Tier-1/2 leads since a time, oldest first (the sweep's backstop for a missed trigger). */
-export function supabaseHotLeadIds(db: SupabaseClient): (sinceIso: string) => Promise<string[]> {
+/** Tier-1/2 leads since a time, oldest first, in one query (the sweep's backstop for a missed trigger). */
+export function supabaseHotLeads(db: SupabaseClient): (sinceIso: string) => Promise<LeadRecord[]> {
   return async (sinceIso) => {
     const { data, error } = await db
       .from("leads")
-      .select("id")
+      .select(LEAD_COLUMNS)
       .in("urgency_tier", [...SPEED_TIERS])
       .gte("created_at", sinceIso)
       .order("created_at", { ascending: true })
       .limit(100);
     if (error) throw new Error(`hot lead lookup failed: ${error.message}`);
-    return (data ?? []).map((r) => String(r.id));
+    return ((data ?? []) as Record<string, unknown>[]).map(toLead);
   };
 }
