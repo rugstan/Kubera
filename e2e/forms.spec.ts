@@ -134,6 +134,20 @@ test.describe("qualifier form behaviour", () => {
     await expect(page.getByRole("alert").filter({ hasText: /highlighted fields/i })).toBeVisible();
   });
 
+  test("a lead the server could not save says so and gives a way to reach us", async ({ page }) => {
+    // POST /api/qualify answers 503 when the lead was not stored (the e2e build sets no NEXT_PUBLIC_CONTACT_PHONE, so email only).
+    await mockJsonApi(page, "/api/qualify", { status: 503, body: { error: "We couldn't save your request just now.", reason: "lead_not_saved" } });
+    await gotoHydrated(page, "/express");
+    await fillQualifierThroughContact(page);
+    await page.getByRole("button", { name: /see my indicative structure/i }).click();
+    const alert = page.getByRole("alert").filter({ hasText: /couldn.t save your request just now, so it has not reached us/i });
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText(/email deals@corincommercial\.com, or try again in a few minutes/);
+    // No result is shown and the visitor can send again.
+    await expect(page.getByText("HUD 232/223(f) Refinance")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /see my indicative structure/i })).toBeEnabled();
+  });
+
   test("a network failure gets a plain-language message with a way to reach us", async ({ page }) => {
     await page.route("**/api/qualify", (route) => route.abort("failed"));
     await gotoHydrated(page, "/express");

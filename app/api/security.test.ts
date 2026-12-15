@@ -11,7 +11,10 @@ const STAFF_OK = { ok: true, ctx: { principal: { userId: "staff-1", email: "advi
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth/dal", () => ({ staffForMutation: async () => staff.result }));
-vi.mock("@/lib/supabase/server", () => ({ supabaseAdmin: () => null, DOCUMENT_BUCKET: "deal-documents" }));
+// No database by default; the /api/qualify block below stores leads (the route
+// answers 503 for a lead it could not store).
+const supa = vi.hoisted(() => ({ db: null as unknown }));
+vi.mock("@/lib/supabase/server", () => ({ supabaseAdmin: () => supa.db, DOCUMENT_BUCKET: "deal-documents" }));
 vi.mock("next/server", async (importOriginal) => ({ ...(await importOriginal<typeof import("next/server")>()), after: vi.fn(), connection: async () => {} }));
 vi.mock("@/lib/rates", async () => {
   const { FALLBACK_BENCHMARKS } = await import("@/lib/sizing/assumptions");
@@ -137,6 +140,19 @@ describe.each(routes)("POST $path", ({ handler, path, body, action }) => {
 });
 
 describe("POST /api/qualify", () => {
+  beforeEach(() => {
+    let n = 0;
+    supa.db = {
+      from: () => ({
+        insert: () => ({ select: () => ({ single: async () => ({ data: { id: `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}` }, error: null }) }) }),
+        update: () => ({ eq: async () => ({ error: null }) }),
+      }),
+    };
+  });
+  afterEach(() => {
+    supa.db = null;
+  });
+
   it("accepts a verified submission and writes a consent event", async () => {
     const res = await qualify.POST(request("/api/qualify", { ...leadBody, consentMeta: { page: "/express?asset=RCFE" } }, { "x-turnstile-token": turnstile.issue("ok", "qualify") }));
     expect(res.status).toBe(200);

@@ -24,9 +24,18 @@ export type MapOptions = {
   /** Human labels by field name, used when an error cannot be shown inline. */
   labels?: Record<string, string>;
   contactEmail?: string;
+  /** Phone number to offer when the server could not take the submission (NEXT_PUBLIC_CONTACT_PHONE). Blank = email only. */
+  contactPhone?: string;
 };
 
 const DEFAULT_EMAIL = "deals@corincommercial.com";
+
+/** "call us at … or email …" when a phone number is configured, otherwise "email …". */
+function reachUs(opts: MapOptions): string {
+  const email = opts.contactEmail ?? DEFAULT_EMAIL;
+  const phone = opts.contactPhone?.trim();
+  return phone ? `call us at ${phone} or email ${email}` : `email ${email}`;
+}
 
 /** Zod's default messages are developer-facing; turn them into plain language. */
 export function friendlyIssueMessage(message: string): string {
@@ -111,11 +120,20 @@ function mapStatus(status: number, body: unknown, serverMessage: string | undefi
       message: `${serverMessage ?? "Too many submissions from this connection."} Please wait a few minutes, or email ${email}.`,
     };
   }
+  if (status === 503) {
+    // The service could not take the submission (e.g. /api/qualify could not store the lead), so nothing reached us.
+    return {
+      kind: "server",
+      status,
+      fieldErrors: {},
+      message: `We couldn't save your request just now, so it has not reached us. Please ${reachUs(opts)}, or try again in a few minutes.`,
+    };
+  }
   return {
     kind: "server",
     status,
     fieldErrors: {},
-    message: `We couldn't send that just now. Please try again in a moment, or email ${email}.`,
+    message: `We couldn't send that just now. Please try again in a moment, or ${reachUs(opts)}.`,
   };
 }
 
