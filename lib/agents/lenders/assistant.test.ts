@@ -112,6 +112,19 @@ describe("runAssistant: read", () => {
       expect(result.match?.untested).toContain("LTV");
     });
 
+    it("does not invent an LTV from a sponsor's net worth with the AI off", async () => {
+      const { result } = await runAssistant({ mode: "read", description: "Sponsor net worth $25M, need $8M bridge on a multifamily in Dallas" }, deps());
+      expect(result.profile).toMatchObject({ loanAmountCents: 800_000_000, propertyValueCents: null, ltvPct: null });
+      expect(result.workedOut.ltvPct).toBeNull();
+      expect(result.match?.untested).toContain("LTV");
+    });
+
+    it("works it out from the requested loan with the AI off", async () => {
+      const { result } = await runAssistant({ mode: "read", description: REFI }, deps());
+      expect(result.profile.loanAmountCents).toBe(500_000_000);
+      expect(result.workedOut.ltvPct).toBe(62.5);
+    });
+
     it("recomputes on an update when the loan is corrected, so the ratio is never stale", async () => {
       const current = { ...emptyIntake(), program: "PRIVATE_BRIDGE" as const, loanAmountCents: 300_000_000, propertyValueCents: 800_000_000 };
       const before = await runAssistant({ mode: "update", current }, deps());

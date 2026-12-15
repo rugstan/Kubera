@@ -46,6 +46,63 @@ describe("parseLoanDescription", () => {
     expect(worked("$18M total project cost, $12M construction loan")).toEqual({ ltvPct: null, ltcPct: 66.67 });
   });
 
+  it.each([
+    // A price or the property itself is not the loan when no request is stated.
+    ["Client needs financing for a $10M apartment purchase in Dallas, 75% LTV", { loanAmountCents: null, propertyValueCents: $(10_000_000), ltvPct: 75 }],
+    ["Bridge for a $7.5M hotel acquisition", { loanAmountCents: null, propertyValueCents: $(7_500_000) }],
+    ["Need a bridge loan on a $5M multifamily", { loanAmountCents: null, propertyValueCents: null }],
+    // Existing or maturing debt is not the request.
+    ["Refinance: existing $3M loan matures in 60 days, requesting $5M cash-out refi", { loanAmountCents: $(5_000_000) }],
+    ["Pay off the current $3M loan with a $4M bridge", { loanAmountCents: $(4_000_000) }],
+    ["existing loan of $3M, need $5M bridge", { loanAmountCents: $(5_000_000) }],
+    // ...but "existing" elsewhere in the clause does not make the figure existing debt.
+    ["Refi of an existing hotel for $5M", { loanAmountCents: $(5_000_000) }],
+    // A renovation or capex budget is not the loan, nor the total cost.
+    ["Property needs $500k of renovations; looking for a $4M bridge", { loanAmountCents: $(4_000_000), totalCostCents: null }],
+    ["$750k capex budget, $6M bridge", { loanAmountCents: $(6_000_000), totalCostCents: null }],
+    // Reference numbers and areas are not money.
+    ["Loan #4500123: $3M bridge in Texas", { loanAmountCents: $(3_000_000) }],
+    ["File no. 4500123, $3M bridge", { loanAmountCents: $(3_000_000) }],
+    ["Bank financing for a 150,000-square-foot industrial building in Ohio", { loanAmountCents: null }],
+    ["Bank loan for a 120,000-sf warehouse in Texas", { loanAmountCents: null }],
+    ["Bank loan on a 45,000 SF retail center", { loanAmountCents: null }],
+  ] as const)("reads the requested loan, not another figure, in %j", (text, expected) => {
+    expect(parseLoanDescription(text).profile).toMatchObject(expected);
+  });
+
+  it("never takes a sponsor's net worth, liquidity or cash for the property value", () => {
+    const r = parseLoanDescription("Sponsor net worth $25M, need $8M bridge on a multifamily in Dallas").profile;
+    expect(r).toMatchObject({ loanAmountCents: $(8_000_000), propertyValueCents: null, ltvPct: null });
+    expect(workedOutRatios(r).ltvPct).toBeNull();
+    expect(read("Apartment building worth $10M, need $6.5M").set).toMatchObject({ loanAmountCents: $(6_500_000) });
+    expect(read("Apartment building worth $10M, need $6.5M").set.propertyValueCents).toBeUndefined();
+    expect(read("Sponsor has $2M in liquidity").set).toEqual({});
+    expect(read("$3M post-close liquidity, $5M cash on hand, liquid assets of $1M, $4M bridge").set).toEqual({ program: "PRIVATE_BRIDGE", loanAmountCents: $(4_000_000) });
+    expect(read("Guarantor with a net worth of $25M").set).toEqual({});
+  });
+
+  it.each([
+    ["appraised at $8M, $5M bridge", 8_000_000],
+    ["as-is value of $8M, $5M bridge", 8_000_000],
+    ["valued at $8M, $5M bridge", 8_000_000],
+    ["$5M bridge, purchase price $8M", 8_000_000],
+  ])("reads the property value or price from %j", (text, dollars) => {
+    expect(parseLoanDescription(text).profile).toMatchObject({ loanAmountCents: $(5_000_000), propertyValueCents: $(dollars) });
+  });
+
+  it("works out LTV from the requested loan, not the existing debt", () => {
+    const p = parseLoanDescription("Bridge refi: existing $3M loan matures, requesting $5M, appraised at $8M").profile;
+    expect(p).toMatchObject({ program: "PRIVATE_BRIDGE", loanAmountCents: $(5_000_000), propertyValueCents: $(8_000_000) });
+    expect(workedOutRatios(p).ltvPct).toBe(62.5);
+  });
+
+  it("works out LTC from the total cost, not hard costs", () => {
+    const p = parseLoanDescription("$12M construction loan, hard costs $15M, total project cost $20M").profile;
+    expect(p).toMatchObject({ loanAmountCents: $(12_000_000), totalCostCents: $(20_000_000) });
+    expect(workedOutRatios(p).ltcPct).toBe(60);
+    expect(read("$12M construction loan, hard costs of $15M").set.totalCostCents).toBeUndefined();
+  });
+
   it("never reads income, equity or a value alone as the loan", () => {
     expect(read("$350k NOI, need $4M bridge").set).toMatchObject({ loanAmountCents: $(4_000_000) });
     expect(read("property appraised at $6M").set).toEqual({ propertyValueCents: $(6_000_000) });

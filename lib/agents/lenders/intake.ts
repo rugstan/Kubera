@@ -454,37 +454,104 @@ type Mention = { start: number; end: number; dollars: number; role: Role };
 
 const SCALES: Readonly<Record<string, number>> = { k: 1e3, thousand: 1e3, m: 1e6, mm: 1e6, mil: 1e6, million: 1e6, b: 1e9, bn: 1e9, billion: 1e9 };
 
-// $4.2M, 4.2 million, $850k, 4,200,000, 3.5mm. Not percentages, multiples, unit counts, areas or durations.
+// $4.2M, 4.2 million, $850k, 4,200,000, 3.5mm. Not percentages, multiples,
+// unit counts, areas ("45,000 sf", "150,000-square-foot") or durations.
 const MONEY_RE =
-  /(\$\s?)?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s?(mm|million|mil|m|k|thousand|bn|billion|b)\b)?(?![\d%.,]\d|[\d%]|\s?(?:x\b|%|percent|\/|per\b|psf|sf\b|sq|square|feet|ft\b|acres?\b|units?\b|keys?\b|beds?\b|rooms?\b|days?\b|weeks?\b|months?\b|years?\b|yrs?\b|-?\s?(?:unit|key|bed|room|day|week|month|year|story|storey)))/gi;
+  /(\$\s?)?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s?(mm|million|mil|m|k|thousand|bn|billion|b)\b)?(?![\d%.,]\d|[\d%]|\s?(?:x\b|%|percent|\/|per\b|psf|sf\b|sq|square|feet|ft\b|acres?\b|units?\b|keys?\b|beds?\b|rooms?\b|days?\b|weeks?\b|months?\b|years?\b|yrs?\b|-?\s?(?:unit|key|bed|room|day|week|month|year|story|storey|sf\b|rsf\b|nrsf\b|gsf\b|sq|square|foot|feet|ft\b|acre)))/gi;
+
+/** A bare number after one of these is a reference, not money ("Loan #4500123", "file no. 4500123"). */
+const IDENTIFIER_BEFORE = /(?:#|\b(?:no|nos|num|number|file|id|ref|reference|mls|apn|parcel|zip|suite|lot)\.?\s*#?)\s*:?\s*$/i;
+
+// Phrase families. A figure's role comes from, in order: existing debt just
+// before it, a "$X of …" phrase, the words right after it ("$10M apartment
+// purchase", "$4.2M bridge"), then the nearest cue in its clause.
+const LOAN_WORDS = /\b(?:loans?|bridge|refi\w*|refinanc\w*|mortgage|financing|debt|note|request\w*|ask|proceeds|agency|hud|sba|cmbs|conduit|hard money|line of credit|credit line)\b/i;
+const PRICE_WORDS = /\b(?:purchas\w*|price|acquisition|sale|buyout)\b/i;
+// "value-add" describes the business plan, not a valuation.
+const VALUE_WORDS = /\b(?:valu(?:e|ed|ation)\b(?![- ]add)|apprais\w*|as[- ]is\b)/i;
+// Total project cost; hard, soft, land, renovation and closing costs are only part of it.
+const TOTAL_COST = String.raw`\b(?:total(?: project| development| construction)? (?:cost|costs|budget|capitali[sz]ation)|all[- ]in(?: costs?| basis)?|project (?:cost|costs|budget)|(?<!\b(?:hard|soft|land|renovation|rehab|repair|repairs|closing|capex|construction|acquisition)[- ])costs?)\b`;
+// Dollar figures that are never the loan, the value or the total cost: income,
+// the sponsor's wealth, budgets for part of the work, and existing debt.
+const OTHER = String.raw`\b(?:noi|net operating income|income|revenue|rents?|cash flow|ebitda|equity|down payment|reserves?|(?:net )?worth|liquidity|liquid(?: assets)?|cash on hand|post[- ]close liquidity|(?:hard|soft|land|closing|construction) costs?|renovations?|rehab\w*|repairs?|capex|cap ex|capital (?:expenditures?|improvements?)|improvements?|budget|after[- ]repair value|arv|payoff|balance|matur\w*)\b`;
+/** The property or the project itself: "$5M multifamily" is a property figure, not the loan. */
+const ASSET_WORDS = /\b(?:multi[- ]?family|apartments?|hotels?|motels?|buildings?|propert(?:y|ies)|warehouse|office|retail|complex|community|portfolio|facility|center|asset|units?|project|house|home|land|lot|site|plaza|mall|storage|industrial)\b/i;
+const EXISTING_WORDS = /\b(?:existing|outstanding|maturing|matured|matures|in[- ]place|current|prior|previous)\b/i;
+const OLD_DEBT = String.raw`(?:existing|current|outstanding|maturing|in[- ]place)`;
+/**
+ * Words ending right before a figure that make it existing debt: "existing $3M",
+ * "pay off the current $3M", "payoff of $3M", "existing first mortgage of $3M".
+ */
+const EXISTING_BEFORE = new RegExp(
+  String.raw`(?:\b${OLD_DEBT}\s+(?:[\w-]+\s+){0,2}?(?:loans?|debt|mortgages?|balance|notes?|liens?|financing|bridge)(?:\s+(?:of|is|at|for|totaling|totalling|around|about))?|\b(?:existing|outstanding|maturing|matured|in[- ]place|prior|previous)|\b(?:(?:pay|pays|paying|paid)[- ]?(?:off|down)|retir\w*|(?:take|takes|taking|took)[- ]?out(?=\s+(?:the|its|their|our)\b))(?:\s+(?:the|an?|its|their|our))?(?:\s+${OLD_DEBT})?|\bpayoff(?:\s+of)?(?:\s+(?:the|an?))?)\s*$`,
+  "i",
+);
 
 const CUES: readonly { role: Exclude<Role, "unknown">; re: RegExp }[] = [
   { role: "loan", re: /\b(?:loan|loans|borrow\w*|financ\w*|refi\w*|mortgage|debt|request\w*|need\w*|seek\w*|looking for|asking for|bridge|hard money|agency|fannie|freddie|hud|sba|cmbs|lien|note|proceeds)\b/gi },
-  // "value-add" describes the business plan, not a valuation.
-  { role: "value", re: /\b(?:valu(?:e|ed|es|ation)\b(?![- ]add)|worth\b|apprais\w*|as[- ]is\b|arv\b)/gi },
-  { role: "price", re: /\b(?:purchas\w*|price|buy\w*|bought|acquir\w*|acquisition|sale|sold|contract)\b/gi },
-  { role: "cost", re: /\b(?:cost|costs|budget|total project|all[- ]in)\b/gi },
-  // Income, equity and reserves are dollar figures too, but never the loan.
-  { role: "other", re: /\b(?:noi|net operating income|income|revenue|rents?|cash flow|ebitda|equity|down payment|reserves?)\b/gi },
+  { role: "value", re: new RegExp(VALUE_WORDS.source, "gi") },
+  { role: "price", re: /\b(?:purchas\w*|price|buy\w*|bought|acquir\w*|acquisition|sale|sold|under contract)\b/gi },
+  { role: "cost", re: new RegExp(TOTAL_COST, "gi") },
+  { role: "other", re: new RegExp(OTHER, "gi") },
 ];
 
 /** A clause stops at punctuation or a joining word, so "loan of $4.2M and a value of $6M" splits in two. */
 const CLAUSE_BREAK = /[,;:()\n]|\.\s|\s[-–]\s|\b(?:and|with|plus|but)\b/gi;
+
+const PHRASE_STOP = /^(?:in|on|at|for|of|to|from|with|by|via|per|as|near|into|over|under|after|before|that|which|who|and|or|but|plus|is|are|was|were|be|will|would|can|could|should|has|have|had|needs?|located|the|a|an|this|it|we|our|their|its|so|if|when|while)$/i;
+
+/** Up to four words right after a figure, stopping at punctuation or a preposition: "$10M [apartment purchase] in Dallas". */
+function phraseAfter(after: string): string {
+  const words: string[] = [];
+  for (const m of after.matchAll(/([^\s\w'-]*)\s*([\w'-]+)/g)) {
+    if (m[1] || PHRASE_STOP.test(m[2]!)) break;
+    if (/^(?:dollars?|usd)$/i.test(m[2]!)) continue;
+    words.push(m[2]!);
+    if (words.length === 4) break;
+  }
+  return words.join(" ");
+}
+
+/** The role a short phrase gives the figure next to it, or null when it says nothing. */
+function phraseRole(phrase: string): Role | null {
+  if (!phrase) return null;
+  if (EXISTING_WORDS.test(phrase)) return "other";
+  if (LOAN_WORDS.test(phrase)) return "loan";
+  if (PRICE_WORDS.test(phrase)) return "price";
+  if (VALUE_WORDS.test(phrase)) return "value";
+  if (new RegExp(TOTAL_COST, "i").test(phrase)) return "cost";
+  if (new RegExp(OTHER, "i").test(phrase)) return "other";
+  if (ASSET_WORDS.test(phrase)) return "other";
+  return null;
+}
 
 function roleOf(before: string, after: string): Role {
   const lastBreak = [...before.matchAll(CLAUSE_BREAK)].at(-1);
   const b = lastBreak ? before.slice(lastBreak.index + lastBreak[0].length) : before;
   const firstBreak = after.search(CLAUSE_BREAK);
   const a = (firstBreak >= 0 ? after.slice(0, firstBreak) : after).slice(0, 40);
-  let best: { role: Role; distance: number } = { role: "unknown", distance: Infinity };
+
+  const phrase = phraseAfter(a);
+  // Existing debt: "existing $3M loan", "pay off the $3M note", "current $3M loan".
+  if (EXISTING_BEFORE.test(b) || (/\bcurrent\s*$/i.test(b) && LOAN_WORDS.test(phrase))) return "other";
+  // "$500k of renovations", "$4M of proceeds".
+  const of = /^\s*of\s+(.*)$/i.exec(a);
+  const ofRole = of ? phraseRole(phraseAfter(` ${of[1]}`)) : null;
+  if (ofRole) return ofRole;
+  // The words right after it: "$10M apartment purchase", "$3M loan matures", "$4.2M bridge".
+  const own = phraseRole(phrase);
+  if (own) return own;
+
+  // Otherwise the nearest cue in the clause; on a tie, the longer phrase ("net worth" over "worth").
+  let best: { role: Role; distance: number; length: number } = { role: "unknown", distance: Infinity, length: 0 };
+  const consider = (role: Role, distance: number, length: number) => {
+    if (distance < best.distance || (distance === best.distance && length > best.length)) best = { role, distance, length };
+  };
   for (const cue of CUES) {
     const lastBefore = [...b.matchAll(cue.re)].at(-1);
-    if (lastBefore) {
-      const d = b.length - (lastBefore.index + lastBefore[0].length);
-      if (d < best.distance) best = { role: cue.role, distance: d };
-    }
+    if (lastBefore) consider(cue.role, b.length - (lastBefore.index + lastBefore[0].length), lastBefore[0].length);
     const firstAfter = [...a.matchAll(cue.re)][0];
-    if (firstAfter && firstAfter.index < best.distance) best = { role: cue.role, distance: firstAfter.index };
+    if (firstAfter) consider(cue.role, firstAfter.index, firstAfter[0].length);
   }
   return best.role;
 }
@@ -496,8 +563,9 @@ function moneyMentions(text: string): Mention[] {
     const unit = m[3]?.toLowerCase();
     const grouped = m[2]!.includes(",");
     const n = Number(m[2]!.replace(/,/g, "")) * (unit ? SCALES[unit]! : 1);
-    // A bare number counts only when it is plainly a dollar figure (100,000 and up).
+    // A bare number counts only when it is plainly a dollar figure (100,000 and up), and never a reference number.
     if (!dollar && !unit && !grouped && n < 100_000) continue;
+    if (!dollar && IDENTIFIER_BEFORE.test(text.slice(Math.max(0, m.index - 16), m.index))) continue;
     if (!Number.isFinite(n) || n <= 0) continue;
     raw.push({ start: m.index, end: m.index + m[0].length, dollars: n });
   }
