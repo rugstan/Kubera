@@ -65,6 +65,7 @@ export const AI_TASK_IDS = [
   "documents.extract_text",
   "documents.extract_pdf",
   "lenders.term_sheet",
+  "lenders.intake",
   "prospecting.intro",
   "crm.call_summary",
   "intel.market_draft",
@@ -131,6 +132,17 @@ export const AI_TASKS: Readonly<Record<AiTaskId, AiTask>> = {
     dataCategories: ["partner", "deal"],
     dataNote: "Lender and deal terms; values above confidential are removed before a non-Claude model sees them.",
     defaultModel: () => MODELS.claude,
+  },
+  "lenders.intake": {
+    label: "Lender assistant (reads a loan description)",
+    description: "Reads the loan a staff member types on /lenders/assistant into deal fields (program, amount, state, LTV, DSCR and so on). The lender matcher, not the model, picks the lenders.",
+    purpose: "classification",
+    // lib/agents/lenders/intake-ai.ts pins the call to Anthropic.
+    providers: ["anthropic"],
+    dataCeiling: "confidential",
+    dataCategories: ["borrower", "deal"],
+    dataNote: "The typed loan description and the current fields; Social Security, account and similar numbers are masked before the call, and nothing is stored.",
+    defaultModel: () => MODELS.claudeMid,
   },
   "prospecting.intro": {
     label: "Prospect intro",

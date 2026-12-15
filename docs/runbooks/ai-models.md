@@ -27,6 +27,7 @@ A choice is only offered, saved and used when the model is on the approved list 
 | Document extraction, text (`documents.extract_text`) | `DOCUMENT_TEXT_MODEL`, else `claude-opus-5-5` | Restricted | Claude only (PFS and tax returns) |
 | Document extraction, scanned PDF (`documents.extract_pdf`) | `claude-opus-5-5` | Restricted | Claude only (the PDF itself is sent) |
 | Term-sheet parser (`lenders.term_sheet`) | `claude-opus-5-5` | Confidential | Claude; NVIDIA NIM when configured |
+| Lender assistant, reads a loan description (`lenders.intake`) | `claude-sonnet-5-5` | Confidential | Claude only (restricted values masked first; the matcher, not the model, picks lenders) |
 | Prospect intro (`prospecting.intro`) | `claude-sonnet-5-5` | Internal | Claude; NVIDIA NIM when configured |
 | CRM call summary (`crm.call_summary`) | `claude-sonnet-5-5` | Confidential | Claude; NVIDIA NIM when configured |
 | Market intel note (`intel.market_draft`) | `XAI_MODEL`, else `grok-4` | Public | xAI only (public signals) |
