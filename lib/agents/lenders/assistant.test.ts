@@ -35,6 +35,8 @@ function aiGateway(answer: Record<string, unknown>) {
 const AI_ANSWER = {
   program: "PRIVATE_BRIDGE",
   loanAmount: 4_200_000,
+  propertyValue: null,
+  totalCost: null,
   propertyState: "AZ",
   assetClass: "MULTIFAMILY",
   ltvPct: 70,
@@ -81,6 +83,43 @@ describe("runAssistant: read", () => {
     const { gateway } = aiGateway({ ...AI_ANSWER, ltvPct: 0.7, debtYieldPct: 0.09 });
     const { result } = await runAssistant({ mode: "read", description: "$4.2M bridge in Phoenix, 70% LTV, 9% debt yield" }, deps({ gateway }));
     expect(result.profile).toMatchObject({ ltvPct: 70, debtYieldPct: 9 });
+  });
+
+  describe("a worked-out LTV follows the final loan amount and value", () => {
+    const REFI = "Bridge refi: existing $3M loan matures, requesting $5M, appraised at $8M";
+
+    it("works it out from the AI's loan and value, never from the existing debt", async () => {
+      const { gateway } = aiGateway({ ...AI_ANSWER, loanAmount: 5_000_000, propertyValue: 8_000_000, ltvPct: null, propertyState: null, assetClass: null, dscr: null, requiresNonRecourse: null, targetCloseDays: null });
+      const { result } = await runAssistant({ mode: "read", description: REFI }, deps({ gateway }));
+      expect(result.profile).toMatchObject({ loanAmountCents: 500_000_000, propertyValueCents: 800_000_000, ltvPct: null });
+      expect(result.workedOut).toEqual({ ltvPct: 62.5, ltcPct: null });
+      expect(result.match?.ranked.flatMap((r) => r.reasons)).toEqual(expect.arrayContaining(["LTV 62.5% within 75%"]));
+    });
+
+    it("works out nothing when the AI read no value, whatever the rules read", async () => {
+      const { gateway } = aiGateway({ ...AI_ANSWER, loanAmount: 5_000_000, propertyValue: null, ltvPct: null });
+      const { result } = await runAssistant({ mode: "read", description: REFI }, deps({ gateway }));
+      expect(result.profile.loanAmountCents).toBe(500_000_000);
+      expect(result.profile.propertyValueCents).toBeNull();
+      expect(result.workedOut).toEqual({ ltvPct: null, ltcPct: null });
+    });
+
+    it("does not invent an LTV from a sponsor's net worth when the AI reads none", async () => {
+      const { gateway } = aiGateway({ ...AI_ANSWER, loanAmount: 8_000_000, propertyState: "TX", ltvPct: null, propertyValue: null, dscr: null, requiresNonRecourse: null, targetCloseDays: null });
+      const { result } = await runAssistant({ mode: "read", description: "Sponsor net worth $25M, need $8M bridge on a multifamily in Dallas" }, deps({ gateway }));
+      expect(result.profile.ltvPct).toBeNull();
+      expect(result.workedOut.ltvPct).toBeNull();
+      expect(result.match?.untested).toContain("LTV");
+    });
+
+    it("recomputes on an update when the loan is corrected, so the ratio is never stale", async () => {
+      const current = { ...emptyIntake(), program: "PRIVATE_BRIDGE" as const, loanAmountCents: 300_000_000, propertyValueCents: 800_000_000 };
+      const before = await runAssistant({ mode: "update", current }, deps());
+      expect(before.result.workedOut.ltvPct).toBe(37.5);
+      const after = await runAssistant({ mode: "update", current: { ...current, loanAmountCents: 500_000_000 } }, deps());
+      expect(after.result.workedOut.ltvPct).toBe(62.5);
+      expect(after.result.profile.ltvPct).toBeNull(); // the field stays blank: the ratio is worked out, not stated
+    });
   });
 
   it("falls back to the rules on a refusal, quietly", async () => {
@@ -212,16 +251,17 @@ describe("the understood form", () => {
 
   it("reads every field", () => {
     const { profile, fieldErrors } = intakeFromForm(
-      form({ program: "AGENCY", loanAmount: "$4,200,000", propertyState: "OH", assetClass: "MULTIFAMILY", ltvPct: "72.5%", ltcPct: "", dscr: "1.30x", debtYieldPct: "8", lienPosition: "second", requiresNonRecourse: "on", targetCloseDays: "45" }),
+      form({ program: "AGENCY", loanAmount: "$4,200,000", propertyValue: "6m", totalCost: "", propertyState: "OH", assetClass: "MULTIFAMILY", ltvPct: "72.5%", ltcPct: "", dscr: "1.30x", debtYieldPct: "8", lienPosition: "second", requiresNonRecourse: "on", targetCloseDays: "45" }),
     );
     expect(fieldErrors).toEqual({});
-    expect(profile).toEqual({ program: "AGENCY", loanAmountCents: 420_000_000, propertyState: "OH", assetClass: "MULTIFAMILY", ltvPct: 72.5, ltcPct: null, dscr: 1.3, debtYieldPct: 8, lienPosition: "second", requiresNonRecourse: true, targetCloseDays: 45 });
+    expect(profile).toEqual({ program: "AGENCY", loanAmountCents: 420_000_000, propertyValueCents: 600_000_000, totalCostCents: null, propertyState: "OH", assetClass: "MULTIFAMILY", ltvPct: 72.5, ltcPct: null, dscr: 1.3, debtYieldPct: 8, lienPosition: "second", requiresNonRecourse: true, targetCloseDays: 45 });
   });
 
   it("drops out-of-range or malformed values with a message", () => {
-    const { profile, fieldErrors } = intakeFromForm(form({ program: "NOPE", loanAmount: "lots", ltvPct: "140", dscr: "-1", targetCloseDays: "0", propertyState: "ZZ" }));
+    const { profile, fieldErrors } = intakeFromForm(form({ program: "NOPE", loanAmount: "lots", propertyValue: "10", totalCost: "$30 billion", ltvPct: "140", dscr: "-1", targetCloseDays: "0", propertyState: "ZZ" }));
     expect(profile).toEqual(emptyIntake());
-    expect(Object.keys(fieldErrors).sort()).toEqual(["dscr", "loanAmountCents", "ltvPct", "targetCloseDays"]);
+    expect(Object.keys(fieldErrors).sort()).toEqual(["dscr", "loanAmountCents", "ltvPct", "propertyValueCents", "targetCloseDays", "totalCostCents"]);
+    expect(fieldErrors.propertyValueCents).toBe("Enter a value or price between $50,000 and $20 billion.");
     expect(fieldErrors.ltvPct).toBe("LTV must be between 5 and 100%.");
   });
 

@@ -2,7 +2,7 @@
 // and the client form renders, plus the fixed copy both sides share. No
 // server imports, so the client component can import it.
 
-import type { IntakeField, IntakeProfile } from "./intake";
+import type { IntakeField, IntakeProfile, WorkedOutRatios } from "./intake";
 
 export type LenderContactView = {
   name: string | null;
@@ -42,10 +42,13 @@ export type MatchView = {
 
 export type AssistantResult = {
   profile: IntakeProfile;
-  /** Fields read from the description (rules or AI). */
+  /** Fields read from the description (rules or AI); on a follow-up, the fields it changed. */
   found: IntakeField[];
-  /** How a worked-out value (LTV, LTC) was reached. */
-  notes: string[];
+  /**
+   * LTV and LTC the matcher used because none is stated: the loan amount ÷ the
+   * property value or total cost, worked out from the fields as they stand.
+   */
+  workedOut: WorkedOutRatios;
   /** The AI's questions about missing facts (already checked). */
   questions: string[];
   /** True when the AI read contributed to this result. */

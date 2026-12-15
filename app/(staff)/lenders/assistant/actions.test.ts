@@ -51,6 +51,8 @@ const NOW = new Date("2026-12-01T17:00:00.000Z");
 const AI_ANSWER = {
   program: "PRIVATE_BRIDGE",
   loanAmount: 4_200_000,
+  propertyValue: null,
+  totalCost: null,
   propertyState: "AZ",
   assetClass: "MULTIFAMILY",
   ltvPct: 70,
@@ -215,6 +217,15 @@ describe("lenderAssistantAction", () => {
     expect(s.result?.match?.ranked).toEqual([]);
     expect(s.result?.match?.notAFit.find((n) => n.name === "Sample Private Fund (demo)")?.failures).toContain("LTV 80% exceeds the 75% maximum");
     expect(s.description).toBe(BRIEF);
+  });
+
+  it("works out LTV from the loan and value on every update, so a corrected loan never keeps a stale ratio", async () => {
+    const fields = { intent: "update", program: "PRIVATE_BRIDGE", loanAmount: "3,000,000", propertyValue: "8,000,000", ltvPct: "" };
+    const first = await actions.lenderAssistantAction(view.INITIAL_ASSISTANT_STATE, form(fields));
+    expect(first.result?.workedOut.ltvPct).toBe(37.5);
+    const second = await actions.lenderAssistantAction(first, form({ ...fields, loanAmount: "5,000,000" }));
+    expect(second.result?.workedOut.ltvPct).toBe(62.5);
+    expect(second.result?.match?.ranked[0]?.reasons).toContain("LTV 62.5% within 75%");
   });
 
   it("flags a typed value out of range and leaves it out of the match", async () => {

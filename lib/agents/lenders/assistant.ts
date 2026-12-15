@@ -17,7 +17,7 @@ import type { ModelGateway } from "@/lib/ai/gateway";
 import { formatPhone, telHref } from "@/lib/deals/lender-contacts";
 import { DEAL_PROGRAM_LABELS, type LenderPanelEntry } from "@/lib/deals/types";
 import { AI_OFF_NOTICE, DESCRIPTION_MAX_CHARS, RATE_LIMIT_NOTICE, type AssistantResult, type LenderContactView, type MatchView } from "./assistant-view";
-import { combineReads, INTAKE_FIELDS, parseLoanDescription, sanitizeIntake, setFields, toDealProfile, type IntakeField, type IntakeProfile } from "./intake";
+import { combineReads, INTAKE_FIELDS, parseLoanDescription, sanitizeIntake, setFields, toDealProfile, workedOutRatios, type IntakeField, type IntakeProfile } from "./intake";
 import { maskLoanText, readLoanWithAi, type AiFallbackReason } from "./intake-ai";
 import { matchLenders, type MatchResult } from "./matcher";
 import type { LenderMatchStore } from "./store";
@@ -53,7 +53,7 @@ export async function runAssistant(run: AssistantRun, deps: AssistantDeps, field
   const lendersP = deps.lenders();
   if (run.mode === "update") {
     const profile = sanitizeIntake(run.current);
-    return { result: await finish({ profile, found: [], notes: [], questions: [], aiUsed: false, notice: null, fieldErrors }, deps, lendersP), readText: "", aiFallback: null };
+    return { result: await finish({ profile, found: [], questions: [], aiUsed: false, notice: null, fieldErrors }, deps, lendersP), readText: "", aiFallback: null };
   }
 
   const text = prepareText(run.mode === "read" ? run.description : run.followUp);
@@ -71,21 +71,23 @@ export async function runAssistant(run: AssistantRun, deps: AssistantDeps, field
   const reason: AiFallbackReason | null = ai.ok ? null : ai.reason;
   const notice = reason === null ? null : reason === "rate_limited" ? RATE_LIMIT_NOTICE : AI_OFF_NOTICE;
   const result = await finish(
-    { profile, found, notes: rules.notes, questions: ai.ok ? ai.intake.questions : [], aiUsed: ai.ok, notice, fieldErrors },
+    { profile, found, questions: ai.ok ? ai.intake.questions : [], aiUsed: ai.ok, notice, fieldErrors },
     deps,
     Promise.resolve(lenders),
   );
   return { result, readText: text, aiFallback: reason };
 }
 
-async function finish(partial: Omit<AssistantResult, "match">, deps: AssistantDeps, lendersP: Promise<LenderPanelEntry[]>): Promise<AssistantResult> {
+/** Matches the final fields. LTV and LTC are worked out here, from the fields as they stand, so they always follow the loan amount. */
+async function finish(partial: Omit<AssistantResult, "match" | "workedOut">, deps: AssistantDeps, lendersP: Promise<LenderPanelEntry[]>): Promise<AssistantResult> {
+  const workedOut = workedOutRatios(partial.profile);
   const deal = toDealProfile(partial.profile);
   if (!deal) {
     await lendersP;
-    return { ...partial, match: null };
+    return { ...partial, workedOut, match: null };
   }
   const [boxes, lenders] = await Promise.all([deps.boxes.listBoxes({ status: "approved" }), lendersP]);
-  return { ...partial, match: matchView(matchLenders({ profile: deal, boxes, lenders, now: deps.now() })) };
+  return { ...partial, workedOut, match: matchView(matchLenders({ profile: deal, boxes, lenders, now: deps.now() })) };
 }
 
 export function contactView(l: LenderPanelEntry): LenderContactView {
@@ -148,11 +150,17 @@ export function intakeFromForm(get: (name: string) => string | null): { profile:
     lienPosition: get("lienPosition") || null,
     requiresNonRecourse: get("requiresNonRecourse") === "on" ? true : null,
   };
-  const amount = (get("loanAmount") ?? "").trim();
-  if (amount) {
-    const dollars = parseDollars(amount);
-    raw.loanAmountCents = Number.isFinite(dollars) ? Math.round(dollars * 100) : null;
-  }
+  // A dollar field: null cents when typed but not a number, so the range check flags it.
+  const typedDollars = (name: string, field: IntakeField): boolean => {
+    const typed = (get(name) ?? "").trim();
+    if (!typed) return false;
+    const dollars = parseDollars(typed);
+    raw[field] = Number.isFinite(dollars) ? Math.round(dollars * 100) : null;
+    return true;
+  };
+  const amount = typedDollars("loanAmount", "loanAmountCents");
+  const value = typedDollars("propertyValue", "propertyValueCents");
+  const cost = typedDollars("totalCost", "totalCostCents");
   for (const [field] of RATIO_FIELDS) {
     const v = (get(field) ?? "").trim();
     if (v) raw[field] = parseNumber(v);
@@ -162,6 +170,8 @@ export function intakeFromForm(get: (name: string) => string | null): { profile:
 
   const profile = sanitizeIntake(raw);
   if (amount && profile.loanAmountCents === null) errors.loanAmountCents = "Enter a loan amount between $50,000 and $2 billion.";
+  if (value && profile.propertyValueCents === null) errors.propertyValueCents = "Enter a value or price between $50,000 and $20 billion.";
+  if (cost && profile.totalCostCents === null) errors.totalCostCents = "Enter a total cost between $50,000 and $20 billion.";
   for (const [field, range, fraction] of RATIO_FIELDS) {
     if (!(get(field) ?? "").trim() || profile[field] !== null) continue;
     const typed = raw[field];

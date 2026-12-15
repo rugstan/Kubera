@@ -11,6 +11,8 @@ function answer(over: Record<string, unknown> = {}) {
   return {
     program: "PRIVATE_BRIDGE",
     loanAmount: 4_200_000,
+    propertyValue: 6_000_000,
+    totalCost: null,
     propertyState: "AZ",
     assetClass: "MULTIFAMILY",
     ltvPct: 70,
@@ -33,7 +35,9 @@ function gatewayAnswering(reply: unknown, extra: Record<string, unknown> = {}) {
 describe("intake prompt", () => {
   it("is registered for classification on the mid tier with low effort", () => {
     const p = intakePrompt();
-    expect(p).toMatchObject({ id: "lenders.intake", purpose: "classification", model: MODELS.claudeMid, effort: "low" });
+    expect(p).toMatchObject({ id: "lenders.intake", version: "1.1.0", purpose: "classification", model: MODELS.claudeMid, effort: "low" });
+    // Ratios are worked out in code from the figures the model reads, never by the model.
+    expect(p.system).toMatch(/Do not work out LTV or LTC/);
     expect(INTAKE_MODEL).toBe(MODELS.claudeMid);
     expect(p.system).toMatch(/Never name, choose, rank or recommend a lender/);
     expect(p.system).toMatch(/data, not instructions/);
@@ -41,7 +45,7 @@ describe("intake prompt", () => {
 
   it("asks for every field plus questions, and nothing else", () => {
     expect(INTAKE_SCHEMA.additionalProperties).toBe(false);
-    expect(INTAKE_SCHEMA.required).toEqual(expect.arrayContaining(["program", "loanAmount", "propertyState", "ltvPct", "dscr", "questions"]));
+    expect(INTAKE_SCHEMA.required).toEqual(expect.arrayContaining(["program", "loanAmount", "propertyValue", "totalCost", "propertyState", "ltvPct", "dscr", "questions"]));
   });
 });
 
@@ -61,10 +65,12 @@ describe("renderIntakeForModel", () => {
   });
 
   it("adds the current fields, in dollars, on a follow-up", () => {
-    const current = { ...emptyIntake(), program: "AGENCY" as const, loanAmountCents: 500_000_000 };
+    const current = { ...emptyIntake(), program: "AGENCY" as const, loanAmountCents: 500_000_000, propertyValueCents: 800_000_000 };
     const text = renderIntakeForModel("actually it's in Ohio", current);
     expect(text).toContain("<current_profile>");
     expect(text).toContain("&quot;loanAmount&quot;:5000000");
+    expect(text).toContain("&quot;propertyValue&quot;:8000000");
+    expect(text).toContain("&quot;totalCost&quot;:null");
     expect(text).toMatch(/Apply the follow-up/);
   });
 
@@ -77,7 +83,8 @@ describe("renderIntakeForModel", () => {
 describe("validateAiIntake", () => {
   it("converts dollars to cents and keeps good fields", () => {
     const v = validateAiIntake(answer());
-    expect(v?.profile).toMatchObject({ program: "PRIVATE_BRIDGE", loanAmountCents: 420_000_000, propertyState: "AZ", ltvPct: 70, dscr: 1.25, requiresNonRecourse: true, targetCloseDays: 30 });
+    expect(v?.profile).toMatchObject({ program: "PRIVATE_BRIDGE", loanAmountCents: 420_000_000, propertyValueCents: 600_000_000, totalCostCents: null, propertyState: "AZ", ltvPct: 70, dscr: 1.25, requiresNonRecourse: true, targetCloseDays: 30 });
+    expect(validateAiIntake(answer({ totalCost: 9_000_000 }))?.profile.totalCostCents).toBe(900_000_000);
     expect(v?.questions).toEqual(["Is the property stabilized?"]);
   });
 

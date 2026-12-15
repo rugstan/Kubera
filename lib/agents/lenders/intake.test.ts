@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { combineReads, emptyIntake, INTAKE_FIELDS, parseLoanDescription, sanitizeIntake, setFields, STATE_OPTIONS, toDealProfile, type IntakeProfile } from "./intake";
+import { combineReads, emptyIntake, INTAKE_FIELDS, parseLoanDescription, sanitizeIntake, setFields, STATE_OPTIONS, toDealProfile, workedOutRatios, type IntakeProfile } from "./intake";
 
 /** Only the fields the parser set, for compact expectations. */
 const read = (text: string) => {
-  const { profile, found, notes } = parseLoanDescription(text);
-  return { set: Object.fromEntries(Object.entries(profile).filter(([, v]) => v !== null)), found, notes };
+  const { profile, found } = parseLoanDescription(text);
+  return { set: Object.fromEntries(Object.entries(profile).filter(([, v]) => v !== null)), found };
 };
+const worked = (text: string) => workedOutRatios(parseLoanDescription(text).profile);
 const $ = (dollars: number) => dollars * 100;
 
 describe("parseLoanDescription", () => {
@@ -13,7 +14,6 @@ describe("parseLoanDescription", () => {
     const r = read("$4.2M bridge on a 60-unit multifamily in Phoenix, 70% LTV, 1.25 DSCR, needs to close in 30 days, non-recourse");
     expect(r.set).toEqual({ program: "PRIVATE_BRIDGE", loanAmountCents: $(4_200_000), propertyState: "AZ", assetClass: "MULTIFAMILY", ltvPct: 70, dscr: 1.25, requiresNonRecourse: true, targetCloseDays: 30 });
     expect(r.found).toEqual(["program", "loanAmountCents", "propertyState", "assetClass", "ltvPct", "dscr", "requiresNonRecourse", "targetCloseDays"]);
-    expect(r.notes).toEqual([]);
   });
 
   it.each([
@@ -31,22 +31,24 @@ describe("parseLoanDescription", () => {
     expect(parseLoanDescription(text).profile.loanAmountCents).toBe($(dollars));
   });
 
-  it("prefers the loan amount over a purchase price or value, and works out LTV from them", () => {
-    expect(read("Purchase price $6,000,000, loan of $4.2 million").set).toEqual({ loanAmountCents: $(4_200_000), ltvPct: 70 });
-    expect(read("Purchase price $6,000,000, loan of $4.2 million").notes).toEqual(["LTV 70% is the $4,200,000 loan ÷ the $6,000,000 purchase price."]);
-    expect(read("loan $4.2M on a $6M purchase").set).toEqual({ loanAmountCents: $(4_200_000), ltvPct: 70 });
-    expect(read("Loan amount: $4.2M; appraised value $6M").notes).toEqual(["LTV 70% is the $4,200,000 loan ÷ the $6,000,000 value."]);
-    expect(read("Apartment building worth $10M, need $6.5M").set).toMatchObject({ loanAmountCents: $(6_500_000), ltvPct: 65 });
+  it("reads the loan apart from the purchase price or value, which LTV is worked out from", () => {
+    expect(read("Purchase price $6,000,000, loan of $4.2 million").set).toEqual({ loanAmountCents: $(4_200_000), propertyValueCents: $(6_000_000) });
+    expect(worked("Purchase price $6,000,000, loan of $4.2 million")).toEqual({ ltvPct: 70, ltcPct: null });
+    expect(read("loan $4.2M on a $6M purchase").set).toEqual({ loanAmountCents: $(4_200_000), propertyValueCents: $(6_000_000) });
+    expect(read("Loan amount: $4.2M; appraised value $6M").set).toEqual({ loanAmountCents: $(4_200_000), propertyValueCents: $(6_000_000) });
+    // The parser reports only what is stated; the ratio is worked out at match time.
+    expect(read("Loan amount: $4.2M; appraised value $6M").set.ltvPct).toBeUndefined();
     // A stated LTV wins over the worked-out one.
-    expect(read("$6M value and loan of 5MM, 70% LTV").set).toMatchObject({ loanAmountCents: $(5_000_000), ltvPct: 70 });
-    expect(read("$6M value and loan of 5MM, 70% LTV").notes).toEqual([]);
-    // LTC from a stated cost.
-    expect(read("$18M total project cost, $12M construction loan").set).toMatchObject({ program: "CONSTRUCTION", loanAmountCents: $(12_000_000), ltcPct: 66.67 });
+    expect(read("$6M value and loan of 5MM, 70% LTV").set).toEqual({ loanAmountCents: $(5_000_000), propertyValueCents: $(6_000_000), ltvPct: 70 });
+    expect(worked("$6M value and loan of 5MM, 70% LTV").ltvPct).toBeNull();
+    // LTC from a stated total cost.
+    expect(read("$18M total project cost, $12M construction loan").set).toEqual({ program: "CONSTRUCTION", loanAmountCents: $(12_000_000), totalCostCents: $(18_000_000) });
+    expect(worked("$18M total project cost, $12M construction loan")).toEqual({ ltvPct: null, ltcPct: 66.67 });
   });
 
   it("never reads income, equity or a value alone as the loan", () => {
     expect(read("$350k NOI, need $4M bridge").set).toMatchObject({ loanAmountCents: $(4_000_000) });
-    expect(read("property appraised at $6M").set).toEqual({});
+    expect(read("property appraised at $6M").set).toEqual({ propertyValueCents: $(6_000_000) });
     expect(read("$2M of equity in the deal").set).toEqual({});
     expect(read("Value-add $4M bridge").set).toEqual({ program: "PRIVATE_BRIDGE", loanAmountCents: $(4_000_000) });
   });
@@ -201,7 +203,7 @@ describe("parseLoanDescription", () => {
   it.each(["", "   ", "Something about a loan with no details", "needs to close by end of month", "call me back tomorrow", "60 units, 3 stories, built 1990"])(
     "leaves every field empty for %j",
     (text) => {
-      expect(read(text)).toEqual({ set: {}, found: [], notes: [] });
+      expect(read(text)).toEqual({ set: {}, found: [] });
     },
   );
 
@@ -217,9 +219,9 @@ describe("parseLoanDescription", () => {
 
 describe("sanitizeIntake", () => {
   it("keeps values in range and drops the rest", () => {
-    const ok = sanitizeIntake({ program: "AGENCY", loanAmountCents: $(4_200_000), propertyState: "tx", assetClass: "MULTIFAMILY", ltvPct: 70.456, ltcPct: 100, dscr: 1.25, debtYieldPct: 50, lienPosition: "second", requiresNonRecourse: false, targetCloseDays: 29.6 });
-    expect(ok).toEqual({ program: "AGENCY", loanAmountCents: $(4_200_000), propertyState: "TX", assetClass: "MULTIFAMILY", ltvPct: 70.46, ltcPct: 100, dscr: 1.25, debtYieldPct: 50, lienPosition: "second", requiresNonRecourse: false, targetCloseDays: 30 });
-    const bad = sanitizeIntake({ program: "MEZZ", loanAmountCents: $(49_999), propertyState: "ZZ", assetClass: "LAND", ltvPct: 0, ltcPct: 100.01, dscr: 5.01, debtYieldPct: -1, lienPosition: "third", requiresNonRecourse: "yes", targetCloseDays: 731 });
+    const ok = sanitizeIntake({ program: "AGENCY", loanAmountCents: $(4_200_000), propertyValueCents: $(6_000_000), totalCostCents: $(20_000_000_000), propertyState: "tx", assetClass: "MULTIFAMILY", ltvPct: 70.456, ltcPct: 100, dscr: 1.25, debtYieldPct: 50, lienPosition: "second", requiresNonRecourse: false, targetCloseDays: 29.6 });
+    expect(ok).toEqual({ program: "AGENCY", loanAmountCents: $(4_200_000), propertyValueCents: $(6_000_000), totalCostCents: $(20_000_000_000), propertyState: "TX", assetClass: "MULTIFAMILY", ltvPct: 70.46, ltcPct: 100, dscr: 1.25, debtYieldPct: 50, lienPosition: "second", requiresNonRecourse: false, targetCloseDays: 30 });
+    const bad = sanitizeIntake({ program: "MEZZ", loanAmountCents: $(49_999), propertyValueCents: $(49_999), totalCostCents: $(20_000_000_001), propertyState: "ZZ", assetClass: "LAND", ltvPct: 0, ltcPct: 100.01, dscr: 5.01, debtYieldPct: -1, lienPosition: "third", requiresNonRecourse: "yes", targetCloseDays: 731 });
     expect(bad).toEqual(emptyIntake());
     expect(sanitizeIntake({ loanAmountCents: $(2_000_000_001) }).loanAmountCents).toBeNull();
     expect(sanitizeIntake({ loanAmountCents: Number.NaN, ltvPct: Number.POSITIVE_INFINITY, targetCloseDays: 0 })).toEqual(emptyIntake());
@@ -262,9 +264,40 @@ describe("combineReads", () => {
     const ai: IntakeProfile = { ...emptyIntake(), propertyState: "CA" };
     expect(combineReads({ current, rules, ai })).toEqual({ ...current, dscr: 1.4 });
   });
+
+  it("works out ratios only from a value or cost the AI read, when it ran", () => {
+    const withValue: IntakeProfile = { ...rules, propertyValueCents: $(25_000_000), totalCostCents: $(30_000_000) };
+    expect(combineReads({ current: null, rules: withValue, ai: null })).toMatchObject({ propertyValueCents: $(25_000_000), totalCostCents: $(30_000_000) });
+    expect(combineReads({ current: null, rules: withValue, ai: emptyIntake() })).toMatchObject({ propertyValueCents: null, totalCostCents: null });
+    expect(combineReads({ current: null, rules: withValue, ai: { ...emptyIntake(), propertyValueCents: $(8_000_000) } }).propertyValueCents).toBe($(8_000_000));
+    // On a follow-up the current figures stay unless the AI changes them.
+    expect(combineReads({ current: { ...current, propertyValueCents: $(8_000_000) }, rules: withValue, ai: emptyIntake() }).propertyValueCents).toBe($(8_000_000));
+  });
+});
+
+describe("workedOutRatios", () => {
+  const p: IntakeProfile = { ...emptyIntake(), loanAmountCents: $(5_000_000), propertyValueCents: $(8_000_000), totalCostCents: $(10_000_000) };
+  it("works out LTV and LTC from the loan, the value and the total cost when they are not stated", () => {
+    expect(workedOutRatios(p)).toEqual({ ltvPct: 62.5, ltcPct: 50 });
+    expect(workedOutRatios({ ...p, ltvPct: 70, ltcPct: 55 })).toEqual({ ltvPct: null, ltcPct: null });
+  });
+  it("follows the loan amount, so a corrected loan never leaves a stale ratio", () => {
+    expect(workedOutRatios({ ...p, loanAmountCents: $(6_000_000) })).toEqual({ ltvPct: 75, ltcPct: 60 });
+    expect(workedOutRatios({ ...p, loanAmountCents: null })).toEqual({ ltvPct: null, ltcPct: null });
+  });
+  it("gives nothing when the result is out of range", () => {
+    expect(workedOutRatios({ ...p, loanAmountCents: $(9_000_000), totalCostCents: null })).toEqual({ ltvPct: null, ltcPct: null }); // over 100%
+    expect(workedOutRatios({ ...p, propertyValueCents: $(200_000_000) })).toMatchObject({ ltvPct: null }); // under 5%
+  });
 });
 
 describe("toDealProfile", () => {
+  it("uses a worked-out LTV and LTC where none is stated", () => {
+    const p: IntakeProfile = { ...emptyIntake(), program: "PRIVATE_BRIDGE", loanAmountCents: $(5_000_000), propertyValueCents: $(8_000_000), totalCostCents: $(10_000_000) };
+    expect(toDealProfile(p)).toMatchObject({ loanAmountCents: $(5_000_000), ltvPct: 62.5, ltcPct: 50 });
+    expect(toDealProfile({ ...p, ltvPct: 70 })).toMatchObject({ ltvPct: 70, ltcPct: 50 });
+  });
+
   it("needs a program, and fills the desk's defaults for lien and recourse", () => {
     expect(toDealProfile(emptyIntake())).toBeNull();
     expect(toDealProfile({ ...emptyIntake(), program: "AGENCY", propertyState: "TX" })).toEqual({
@@ -291,6 +324,6 @@ describe("STATE_OPTIONS", () => {
     expect(new Set(STATE_OPTIONS.map((o) => o.value)).size).toBe(54);
     expect(STATE_OPTIONS[0]).toEqual({ value: "AL", label: "Alabama" });
     expect(STATE_OPTIONS.find((o) => o.value === "DC")).toEqual({ value: "DC", label: "District of Columbia" });
-    expect(INTAKE_FIELDS.length).toBe(11);
+    expect(INTAKE_FIELDS.length).toBe(13);
   });
 });

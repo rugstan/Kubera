@@ -4,10 +4,14 @@
 // `parseLoanDescription` is the rules reader: pure, no network, deterministic.
 // It runs on every description, and on its own whenever the AI read
 // (./intake-ai.ts) is off, refused, rate-limited or unusable. It only reports
-// what the text states (plus LTV or LTC worked out from a stated loan and a
-// stated value or cost, which it says it did); anything else stays null and is
-// left for the staff member to fill in. It never chooses a lender: the
-// deterministic matcher (./matcher.ts) does that from approved credit boxes.
+// what the text states; anything else stays null and is left for the staff
+// member to fill in. It never chooses a lender: the deterministic matcher
+// (./matcher.ts) does that from approved credit boxes.
+//
+// LTV and LTC are never read from a figure the text does not call one:
+// `workedOutRatios` works them out at match time from the final loan amount
+// and the stated property value or total cost, so a corrected loan never
+// leaves a stale ratio behind.
 //
 // The same range checks (`sanitizeIntake`) apply to the rules, the AI's output
 // and the editable form, so a value outside a plausible range is dropped
@@ -17,13 +21,29 @@ import { dealPrograms, type DealProgram } from "@/lib/deals/types";
 import { US_STATES } from "./credit-box";
 import { assetClasses, lienPositions, type AssetClass, type DealProfile, type LienPosition } from "./types";
 
-export const INTAKE_FIELDS = ["program", "loanAmountCents", "propertyState", "assetClass", "ltvPct", "ltcPct", "dscr", "debtYieldPct", "lienPosition", "requiresNonRecourse", "targetCloseDays"] as const;
+export const INTAKE_FIELDS = [
+  "program",
+  "loanAmountCents",
+  "propertyValueCents",
+  "totalCostCents",
+  "propertyState",
+  "assetClass",
+  "ltvPct",
+  "ltcPct",
+  "dscr",
+  "debtYieldPct",
+  "lienPosition",
+  "requiresNonRecourse",
+  "targetCloseDays",
+] as const;
 export type IntakeField = (typeof INTAKE_FIELDS)[number];
 
 /** Plain-English names for the fields, for "read from your description" lines and error messages. */
 export const INTAKE_FIELD_LABELS: Readonly<Record<IntakeField, string>> = {
   program: "program",
   loanAmountCents: "loan amount",
+  propertyValueCents: "property value or price",
+  totalCostCents: "total project cost",
   propertyState: "state",
   assetClass: "asset class",
   ltvPct: "LTV",
@@ -39,6 +59,10 @@ export const INTAKE_FIELD_LABELS: Readonly<Record<IntakeField, string>> = {
 export type IntakeProfile = {
   program: DealProgram | null;
   loanAmountCents: number | null;
+  /** The property's appraised or as-is value, or its purchase price. LTV is worked out from it when not stated. */
+  propertyValueCents: number | null;
+  /** Total project cost (all-in). LTC is worked out from it when not stated. */
+  totalCostCents: number | null;
   propertyState: string | null;
   assetClass: AssetClass | null;
   ltvPct: number | null;
@@ -52,14 +76,12 @@ export type IntakeProfile = {
 
 export type IntakeParse = {
   profile: IntakeProfile;
-  /** Fields the text stated (or, for LTV / LTC, that were worked out from stated figures). */
+  /** Fields the text stated. */
   found: IntakeField[];
-  /** How a worked-out value was reached, in plain words. */
-  notes: string[];
 };
 
 export function emptyIntake(): IntakeProfile {
-  return { program: null, loanAmountCents: null, propertyState: null, assetClass: null, ltvPct: null, ltcPct: null, dscr: null, debtYieldPct: null, lienPosition: null, requiresNonRecourse: null, targetCloseDays: null };
+  return { program: null, loanAmountCents: null, propertyValueCents: null, totalCostCents: null, propertyState: null, assetClass: null, ltvPct: null, ltcPct: null, dscr: null, debtYieldPct: null, lienPosition: null, requiresNonRecourse: null, targetCloseDays: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -67,6 +89,8 @@ export function emptyIntake(): IntakeProfile {
 
 /** Loan amounts the assistant accepts: $50k to $2B, in cents. */
 export const LOAN_AMOUNT_RANGE_CENTS: readonly [number, number] = [5_000_000, 200_000_000_000];
+/** A property value, price or total cost: $50k to $20B, in cents. */
+export const FIGURE_RANGE_CENTS: readonly [number, number] = [5_000_000, 2_000_000_000_000];
 export const CLOSE_DAYS_RANGE: readonly [number, number] = [1, 730];
 /**
  * Plausible ranges, maximum inclusive. A leverage ratio under 5% or a debt
@@ -85,11 +109,14 @@ export type RatioField = keyof typeof RATIO_RANGES;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
-export function validAmountCents(v: unknown): number | null {
+const centsIn = (range: readonly [number, number], v: unknown): number | null => {
   if (!finite(v)) return null;
   const c = Math.round(v);
-  return c >= LOAN_AMOUNT_RANGE_CENTS[0] && c <= LOAN_AMOUNT_RANGE_CENTS[1] ? c : null;
-}
+  return c >= range[0] && c <= range[1] ? c : null;
+};
+
+export const validAmountCents = (v: unknown): number | null => centsIn(LOAN_AMOUNT_RANGE_CENTS, v);
+export const validFigureCents = (v: unknown): number | null => centsIn(FIGURE_RANGE_CENTS, v);
 
 export function validRatio(field: RatioField, v: unknown): number | null {
   if (!finite(v)) return null;
@@ -117,6 +144,8 @@ export function sanitizeIntake(raw: Partial<Record<IntakeField, unknown>>): Inta
   return {
     program: oneOf(dealPrograms, raw.program),
     loanAmountCents: validAmountCents(raw.loanAmountCents),
+    propertyValueCents: validFigureCents(raw.propertyValueCents),
+    totalCostCents: validFigureCents(raw.totalCostCents),
     propertyState: validState(raw.propertyState),
     assetClass: oneOf(assetClasses, raw.assetClass),
     ltvPct: validRatio("ltvPct", raw.ltvPct),
@@ -142,32 +171,56 @@ export function setFields(p: IntakeProfile): IntakeField[] {
  * misread ("LA County" as Louisiana, "$2M in liquidity" as the loan) never
  * replaces a value the AI kept. With no AI read, the rules' values are laid
  * over the current ones.
+ *
+ * The property value and total cost are the exception: when the AI read ran,
+ * they come only from it (or the current fields), because a ratio worked out
+ * from a figure the AI did not confirm could rest on a misread (a sponsor's
+ * net worth taken for the property value).
  */
 export function combineReads(reads: { current: IntakeProfile | null; rules: IntakeProfile; ai: IntakeProfile | null }): IntakeProfile {
   const { current, rules, ai } = reads;
   const out = emptyIntake() as Record<IntakeField, unknown>;
   for (const f of INTAKE_FIELDS) {
     const kept = current?.[f] ?? null;
-    out[f] = ai ? (ai[f] ?? kept ?? rules[f]) : (rules[f] ?? kept);
+    out[f] = ai ? (ai[f] ?? kept ?? (RATIO_BASES.has(f) ? null : rules[f])) : (rules[f] ?? kept);
   }
   return out as IntakeProfile;
+}
+
+/** The figures LTV and LTC are worked out from. */
+const RATIO_BASES: ReadonlySet<IntakeField> = new Set(["propertyValueCents", "totalCostCents"]);
+
+export type WorkedOutRatios = { ltvPct: number | null; ltcPct: number | null };
+
+/**
+ * LTV (loan / property value or price) and LTC (loan / total cost) for
+ * whichever is not stated, from the profile as it stands, so the ratio always
+ * follows the current loan amount. null when a figure is missing or the result
+ * is out of range.
+ */
+export function workedOutRatios(p: IntakeProfile): WorkedOutRatios {
+  const of = (field: "ltvPct" | "ltcPct", base: number | null) =>
+    p[field] === null && p.loanAmountCents !== null && base !== null ? validRatio(field, (p.loanAmountCents / base) * 100) : null;
+  return { ltvPct: of("ltvPct", p.propertyValueCents), ltcPct: of("ltcPct", p.totalCostCents) };
 }
 
 /**
  * The matcher's profile. null until a program is known: the matcher ranks
  * within one program, and the assistant never picks one the description did not name.
  * Unstated lien and recourse take the desk's usual defaults (first lien, recourse acceptable).
+ * An unstated LTV or LTC is worked out from the loan and the value or total cost when both are known.
  */
 export function toDealProfile(p: IntakeProfile): DealProfile | null {
   if (!p.program) return null;
+  const worked = workedOutRatios(p);
   return {
     dealId: null,
     program: p.program,
     loanAmountCents: p.loanAmountCents,
     propertyState: p.propertyState,
     assetClass: p.assetClass,
-    ltvPct: p.ltvPct,
-    ltcPct: p.ltcPct,
+    ltvPct: p.ltvPct ?? worked.ltvPct,
+    ltcPct: p.ltcPct ?? worked.ltcPct,
     dscr: p.dscr,
     debtYieldPct: p.debtYieldPct,
     lienPosition: p.lienPosition ?? "first",
@@ -509,7 +562,6 @@ function findCloseDays(text: string): number | null {
 
 // ---------------------------------------------------------------------------
 
-const usd = (dollars: number) => `$${Math.round(dollars).toLocaleString("en-US")}`;
 
 /**
  * Reads a plain-English loan description into the matcher's fields.
@@ -523,37 +575,20 @@ export function parseLoanDescription(input: string): IntakeParse {
     .replace(/[‐-―−]/g, "-")
     .replace(/\s+/g, " ")
     .trim();
-  const notes: string[] = [];
   const raw: Partial<Record<IntakeField, unknown>> = {};
 
   const mentions = moneyMentions(text);
   const pick = (role: Role) => mentions.find((m) => m.role === role) ?? null;
+  const cents = (m: Mention | null) => (m ? Math.round(m.dollars * 100) : null);
   // The loan amount wins over a purchase price or value; an amount with no cue at all is read as the loan.
-  const loan = pick("loan") ?? pick("unknown");
-  const value = pick("value") ?? pick("price");
-  const cost = pick("cost");
-  if (loan) raw.loanAmountCents = Math.round(loan.dollars * 100);
+  raw.loanAmountCents = cents(pick("loan") ?? pick("unknown"));
+  raw.propertyValueCents = cents(pick("value") ?? pick("price"));
+  raw.totalCostCents = cents(pick("cost"));
 
   raw.ltvPct = ratio(text, String.raw`ltv|loan[- ]to[- ]value`);
   raw.ltcPct = ratio(text, String.raw`ltc|loan[- ]to[- ]cost`);
   raw.debtYieldPct = ratio(text, String.raw`debt yield|dy`);
   raw.dscr = findDscr(text);
-
-  const amountOk = validAmountCents(raw.loanAmountCents) !== null;
-  if (raw.ltvPct === null && amountOk && loan && value && value !== loan) {
-    const ltv = round2((loan.dollars / value.dollars) * 100);
-    if (validRatio("ltvPct", ltv) !== null) {
-      raw.ltvPct = ltv;
-      notes.push(`LTV ${ltv}% is the ${usd(loan.dollars)} loan ÷ the ${usd(value.dollars)} ${value.role === "price" ? "purchase price" : "value"}.`);
-    }
-  }
-  if (raw.ltcPct === null && amountOk && loan && cost && cost !== loan) {
-    const ltc = round2((loan.dollars / cost.dollars) * 100);
-    if (validRatio("ltcPct", ltc) !== null) {
-      raw.ltcPct = ltc;
-      notes.push(`LTC ${ltc}% is the ${usd(loan.dollars)} loan ÷ the ${usd(cost.dollars)} cost.`);
-    }
-  }
 
   raw.program = findProgram(text);
   raw.assetClass = findAsset(text);
@@ -563,5 +598,5 @@ export function parseLoanDescription(input: string): IntakeParse {
   raw.targetCloseDays = findCloseDays(text);
 
   const profile = sanitizeIntake(raw);
-  return { profile, found: setFields(profile), notes };
+  return { profile, found: setFields(profile) };
 }

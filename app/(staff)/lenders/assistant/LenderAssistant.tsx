@@ -141,13 +141,6 @@ function Understood({ result, options, description, seq, formAction, pending }: 
       <p className="mt-1 text-sm text-titanium">
         {result.found.length ? `Read from your description: ${result.found.map((f) => options.fieldLabels[f]).join(", ")}.` : "Nothing new was read from the text."} Blank fields are not tested. Check and correct anything, then update the matches.
       </p>
-      {result.notes.length ? (
-        <ul className="mt-2 list-disc pl-5 text-xs text-titanium">
-          {result.notes.map((n) => (
-            <li key={n}>{n}</li>
-          ))}
-        </ul>
-      ) : null}
       <form action={formAction} aria-busy={pending || undefined} aria-labelledby="understood-heading" className="mt-4 grid gap-4 sm:grid-cols-2" key={`understood-${seq}`}>
         <input name="description" type="hidden" value={description} />
         <div className="sm:col-span-2">
@@ -168,8 +161,24 @@ function Understood({ result, options, description, seq, formAction, pending }: 
             { value: "second", label: "Second lien" },
           ]}
         />
-        <TextField defaultValue={numText(p.ltvPct)} error={err.ltvPct} inputMode="decimal" label="LTV (%)" name="ltvPct" />
-        <TextField defaultValue={numText(p.ltcPct)} error={err.ltcPct} inputMode="decimal" label="LTC (%)" name="ltcPct" />
+        <TextField defaultValue={dollars(p.propertyValueCents)} error={err.propertyValueCents} hint="Appraised or as-is value, or the purchase price." inputMode="decimal" label="Property value or price (USD)" name="propertyValue" />
+        <TextField defaultValue={dollars(p.totalCostCents)} error={err.totalCostCents} hint="All-in, for construction or renovation." inputMode="decimal" label="Total project cost (USD)" name="totalCost" />
+        <TextField
+          defaultValue={numText(p.ltvPct)}
+          error={err.ltvPct}
+          hint={result.workedOut.ltvPct !== null ? `Using ${result.workedOut.ltvPct}%, worked out from loan ÷ value.` : undefined}
+          inputMode="decimal"
+          label="LTV (%)"
+          name="ltvPct"
+        />
+        <TextField
+          defaultValue={numText(p.ltcPct)}
+          error={err.ltcPct}
+          hint={result.workedOut.ltcPct !== null ? `Using ${result.workedOut.ltcPct}%, worked out from loan ÷ total cost.` : undefined}
+          inputMode="decimal"
+          label="LTC (%)"
+          name="ltcPct"
+        />
         <TextField defaultValue={numText(p.dscr)} error={err.dscr} inputMode="decimal" label="DSCR (x)" name="dscr" />
         <TextField defaultValue={numText(p.debtYieldPct)} error={err.debtYieldPct} inputMode="decimal" label="Debt yield (%)" name="debtYieldPct" />
         <TextField defaultValue={numText(p.targetCloseDays)} error={err.targetCloseDays} inputMode="numeric" label="Must close within (days)" name="targetCloseDays" />
@@ -199,14 +208,20 @@ function Understood({ result, options, description, seq, formAction, pending }: 
   );
 }
 
-function TextField({ label, name, defaultValue, error, inputMode }: { label: string; name: string; defaultValue: string; error?: string; inputMode: "decimal" | "numeric" }) {
+function TextField({ label, name, defaultValue, error, hint, inputMode }: { label: string; name: string; defaultValue: string; error?: string; hint?: string; inputMode: "decimal" | "numeric" }) {
   const id = `field-${name}`;
+  const describedBy = [hint ? `${id}-hint` : null, error ? `${id}-error` : null].filter(Boolean).join(" ") || undefined;
   return (
     <div>
       <label className="field-label" htmlFor={id}>
         {label}
       </label>
-      <input aria-describedby={error ? `${id}-error` : undefined} aria-invalid={error ? true : undefined} autoComplete="off" className="field" defaultValue={defaultValue} id={id} inputMode={inputMode} name={name} type="text" />
+      <input aria-describedby={describedBy} aria-invalid={error ? true : undefined} autoComplete="off" className="field" defaultValue={defaultValue} id={id} inputMode={inputMode} name={name} type="text" />
+      {hint ? (
+        <p className="mt-1 text-xs text-titanium" id={`${id}-hint`}>
+          {hint}
+        </p>
+      ) : null}
       {error ? (
         <p className="mt-1 text-xs text-danger" id={`${id}-error`}>
           {error} The value was left out of the match.
