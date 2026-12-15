@@ -204,7 +204,9 @@ describe("account numbers", () => {
     for (const label of ["Acct 000123456789", "SSN 123-45-6789", "Card 4111 1111 1111 1111", "pw: Summer2026!"]) {
       const u = await submit(actions.addLenderAccountAction, { lenderId: BANK, kind: "other", label, accountNumber: "CORIN-1" });
       expect(u.error, label).toBe("Label: Put the number itself in Account number: a label cannot hold an account, card or Social Security number or a password.");
-      expect(JSON.stringify(u)).not.toMatch(/000123456789|6789|4111|Summer/);
+      // `at` is the response timestamp in ms; its digits can contain "4111" or "6789" by chance.
+      const { at: _at, ...echoed } = u as typeof u & { at?: number };
+      expect(JSON.stringify(echoed)).not.toMatch(/000123456789|6789|4111|Summer/);
     }
     const u = await submit(actions.updateLenderAccountAction, { lenderId: BANK, accountId: ACCOUNT, recordVersion: "1", label: "Acct 000123456789" });
     expect(u.error).toMatch(/^Label: .*a label cannot hold/);
