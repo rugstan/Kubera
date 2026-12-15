@@ -22,7 +22,7 @@ import { gatedCrmSink } from "@/lib/disclosures/deal-record";
 import { DisclosureBlockedError } from "@/lib/disclosures/service";
 import { InvalidTransitionError } from "@/lib/disclosures/state";
 import { mldsTemplateId } from "@/lib/esign";
-import { parseLender } from "@/lib/deals/lenders";
+import { parseLender, parseLenderProfileEdit } from "@/lib/deals/lenders";
 import { LenderDirectoryError, optEmail, parseLenderContact } from "@/lib/deals/lender-contacts";
 import {
   LENDER_CONTACT_OPS,
@@ -838,7 +838,8 @@ const STALE_PROFILE = "Someone else changed this lender. Reload and try again.";
 /**
  * Saves a lender's lending profile (name, category and evidence, programs,
  * size, states, asset types, notes, broker-friendly, fee split) from the
- * lender page, validated by lenderInputSchema like a new lender. The form
+ * lender page, validated like a new lender except that the program list may
+ * be empty (lenderProfileEditSchema: some directory lenders have none). The form
  * sends the updatedAt it was rendered with; the save is refused if the row has
  * changed since (lender_panel has no version column for these fields), and the
  * store writes only while updated_at is still that value. Loan types, contact
@@ -856,7 +857,7 @@ export async function saveLenderProfileAction(_prev: DirectoryFormState, f: Form
       if (!expected || current.updatedAt !== expected) throw new DealError(STALE_PROFILE);
       const verifiedNow = bool(f, "verifiedNow");
       const now = rt.now();
-      const p = parseLender({ ...lenderProfileInput(f), loanTypes: current.loanTypes, verifiedAt: verifiedNow ? now.toISOString() : null, verifiedBy: verifiedNow ? staff.actor : null });
+      const p = parseLenderProfileEdit({ ...lenderProfileInput(f), loanTypes: current.loanTypes, verifiedAt: verifiedNow ? now.toISOString() : null, verifiedBy: verifiedNow ? staff.actor : null });
       const patch: Partial<NewLender> = {
         name: p.name,
         category: p.category,

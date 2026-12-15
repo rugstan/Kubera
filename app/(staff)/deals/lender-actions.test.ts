@@ -401,11 +401,12 @@ describe("loan types", () => {
 });
 
 describe("saveLenderProfileAction", () => {
-  /** The profile form as the lender page renders it for FUND (Sample Private Fund), with `over` typed on top. */
-  const profileForm = async (over: Record<string, string> = {}, programs: string[] = ["PRIVATE_BRIDGE", "HARD_MONEY"]) => {
-    const l = (await store().getLender(FUND))!;
+  const DSCR = "20000000-0000-4000-8000-000000000003";
+  /** The profile form as the lender page renders it (FUND, Sample Private Fund, unless another id is given), with `over` typed on top. */
+  const profileForm = async (over: Record<string, string> = {}, programs: string[] = ["PRIVATE_BRIDGE", "HARD_MONEY"], lenderId = FUND) => {
+    const l = (await store().getLender(lenderId))!;
     const f = form({
-      lenderId: FUND,
+      lenderId,
       updatedAt: l.updatedAt,
       name: l.name,
       category: l.category,
@@ -487,12 +488,25 @@ describe("saveLenderProfileAction", () => {
   it("names refused fields by their labels and saves nothing", async () => {
     as(who.broker);
     const before = JSON.stringify(await store().getLender(FUND));
-    expect((await save(await profileForm({}, []))).error).toBe("Programs: Pick at least one program");
+    expect((await save(await profileForm({}, ["PRIVATE_BRIDGE", "BOGUS"]))).error).toMatch(/^Programs: /);
     expect((await save(await profileForm({ minLoan: "9,000,000", maxLoan: "1,000,000" }))).error).toBe("Maximum loan: Maximum loan is below the minimum");
     expect((await save(await profileForm({ feeSplitKind: "percent_of_lender_fee", feeSplitValue: "50" }))).error).toBe("Fee / correspondent agreement ref: A fee split needs the signed fee / correspondent agreement on file");
     expect((await save(await profileForm({ minLoan: "two million" }))).error).toBe("Minimum loan: enter a dollar amount, for example 2,500,000");
     expect((await save(await profileForm({ category: "BANKISH" }))).error).toMatch(/^Lender category: /);
     expect(JSON.stringify(await store().getLender(FUND))).toBe(before);
+  });
+
+  it("saves a lender loaded with no deal program (as some directory lenders were), keeping its programs empty", async () => {
+    as(who.broker);
+    expect((await store().getLender(DSCR))!.programs).toEqual([]);
+    const st = await save(await profileForm({ category: "CFL_LICENSEE", categoryEvidenceRef: "CFL 60DBO-99999", minLoan: "100,000", maxLoan: "3,000,000" }, [], DSCR));
+    expect(st).toMatchObject({ notice: "Lending profile saved." });
+    expect(await store().getLender(DSCR)).toMatchObject({ programs: [], category: "CFL_LICENSEE", categoryEvidenceRef: "CFL 60DBO-99999" });
+    // Adding a lender still needs a program.
+    const f = form({ name: "No Program Capital", category: "CFL_LICENSEE", feeSplitKind: "none" });
+    const add = await call(() => actions.saveLenderAction(f));
+    expect(add.pathname).toBe("/lenders/new");
+    expect(add.searchParams.get("error")).toBe("Programs: Pick at least one program");
   });
 
   it("refuses an id that is not a UUID or not a lender", async () => {
