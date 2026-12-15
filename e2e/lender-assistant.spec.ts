@@ -194,6 +194,19 @@ test("a broker describes a loan and sees the panel lenders whose credit boxes su
   await expect(understood(page).getByRole("textbox", { name: "LTV (%)" })).toHaveValue("72");
   await expect(fits(page).getByRole("heading", { name: "Likely fits (1)" })).toBeVisible();
 
+  // A blank LTV is worked out from the loan and the property value, and the matcher uses it.
+  // Text typed in the description box but not read yet survives the update.
+  const draft = `${BRIEF} (draft, not read yet)`;
+  await page.getByRole("textbox", { name: "Loan description" }).fill(draft);
+  await understood(page).getByRole("textbox", { name: "LTV (%)" }).fill("");
+  await understood(page).getByRole("textbox", { name: "Property value or price (USD)" }).fill("5,250,000");
+  await understood(page).getByRole("button", { name: "Update matches" }).click();
+  await expect(understood(page).getByRole("textbox", { name: "LTV (%)" })).toHaveAccessibleDescription("Using 80%, worked out from loan ÷ value.");
+  await expect(understood(page).getByRole("textbox", { name: "Property value or price (USD)" })).toHaveValue("5,250,000");
+  await expect(fits(page).getByRole("heading", { name: "Likely fits (0)" })).toBeVisible();
+  await expect(page.locator("details").filter({ hasText: "Not a fit (1)" }).getByText("LTV 80% exceeds the 75% maximum")).toBeAttached();
+  await expect(page.getByRole("textbox", { name: "Loan description" })).toHaveValue(draft);
+
   // An out-of-range value is flagged and left out.
   await understood(page).getByRole("textbox", { name: "DSCR (x)" }).fill("9");
   await understood(page).getByRole("button", { name: "Update matches" }).click();
