@@ -1,6 +1,7 @@
 // Demo accounts for fake-auth mode (AUTH_PROVIDER=fake, never production).
-// The e2e suite signs in as these. The TOTP secret is public on purpose: it
-// only ever unlocks in-memory demo data.
+// The e2e suite signs in as these. The password and the TOTP secret are
+// public on purpose: they only ever unlock in-memory demo data, and fake mode
+// is refused in production (lib/auth/config.ts).
 
 import { FakeAuthProvider } from "./fake-provider";
 import { MemoryDirectory } from "./directory";
@@ -8,7 +9,16 @@ import type { Profile, Role } from "./types";
 
 export const DEMO_TOTP_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
-export type DemoAccount = { id: string; email: string; roles: Role[]; totp: boolean; profile: Partial<Profile> };
+/** Every demo account's password (it passes lib/auth/password-policy.ts). */
+export const DEMO_PASSWORD = "harbor-lantern-demo-2026";
+
+/**
+ * Kept for the e2e password reset (e2e/staff.spec.ts), which changes its
+ * password and username. Other tests must not sign in as it.
+ */
+export const DEMO_RESET_EMAIL = "reset@corin.test";
+
+export type DemoAccount = { id: string; email: string; roles: Role[]; totp: boolean; username?: string; profile: Partial<Profile> };
 
 export const DEMO_ACCOUNTS: DemoAccount[] = [
   {
@@ -16,6 +26,7 @@ export const DEMO_ACCOUNTS: DemoAccount[] = [
     email: "broker@corin.test",
     roles: ["broker"],
     totp: true,
+    username: "demo.broker",
     profile: {
       fullName: "Demo Broker",
       title: "Managing Director",
@@ -61,6 +72,14 @@ export const DEMO_ACCOUNTS: DemoAccount[] = [
     totp: false,
     profile: { fullName: "Demo Borrower" },
   },
+  {
+    // The password reset e2e account (DEMO_RESET_EMAIL).
+    id: "00000000-0000-4000-8000-0000000000a2",
+    email: DEMO_RESET_EMAIL,
+    roles: ["analyst"],
+    totp: true,
+    profile: { fullName: "Demo Reset Analyst", title: "Analyst" },
+  },
 ];
 
 export function demoProfile(a: DemoAccount): Profile {
@@ -80,7 +99,7 @@ export function demoProfile(a: DemoAccount): Profile {
 
 export function seedDemoAccounts(provider: FakeAuthProvider, directory: MemoryDirectory): void {
   for (const a of DEMO_ACCOUNTS) {
-    provider.addUser({ id: a.id, email: a.email, totpSecret: a.totp ? DEMO_TOTP_SECRET : undefined });
-    directory.set(demoProfile(a), a.roles);
+    provider.addUser({ id: a.id, email: a.email, totpSecret: a.totp ? DEMO_TOTP_SECRET : undefined, password: DEMO_PASSWORD });
+    directory.set(demoProfile(a), a.roles, a.username);
   }
 }

@@ -1,14 +1,35 @@
 // Profiles and role grants. Supabase implementation reads with the service
 // role (server only); the in-memory one backs tests and fake-auth mode.
+//
+// Usernames (profiles.username) arrive with an additive migration that the
+// owner applies by hand, possibly after the deploy. Until it is applied the
+// column is missing: username lookups find no one (with one warning in the
+// log), choosing a username says it is not available yet, and email +
+// password sign-in works as normal. Profile loads never select the column.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isRole, type DreLicenseType, type Profile, type Role } from "./types";
+import { isValidUsername, parseLoginIdentifier } from "./username";
+
+/** A person's username, and whether this deployment has usernames yet (the migration is applied). */
+export type UsernameLookup = { supported: boolean; username: string | null };
+
+export type SetUsernameResult = { ok: true } | { ok: false; reason: "taken" | "invalid" | "unsupported" };
 
 export interface Directory {
   load(userId: string): Promise<{ profile: Profile | null; roles: Role[] }>;
   recordSignIn(userId: string, at: Date): Promise<void>;
   /** Profiles for display (deal owners, approvers). Unknown ids are omitted. */
   profiles(ids: string[]): Promise<Map<string, Profile>>;
+  /**
+   * The email to sign in with for what someone typed as "username or email".
+   * Input with an "@" is the email itself (no lookup); anything else is a
+   * username looked up in profiles. Null when nothing matches.
+   */
+  emailForLogin(identifier: string): Promise<string | null>;
+  usernameOf(userId: string): Promise<UsernameLookup>;
+  /** Sets the person's username (already normalized to lower case). */
+  setUsername(userId: string, username: string): Promise<SetUsernameResult>;
 }
 
 type ProfileRow = {
@@ -42,6 +63,30 @@ export function profileFromRow(r: ProfileRow): Profile {
   };
 }
 
+type DbError = { code?: string; message?: string } | null | undefined;
+
+/** PostgREST's answers for a column that does not exist: 42703 on reads and filters, PGRST204 on writes. */
+export function isMissingUsernameColumn(err: DbError): boolean {
+  if (!err) return false;
+  if (err.code === "42703" || err.code === "PGRST204") return /username/.test(err.message ?? "") || !err.message;
+  return /username/.test(err.message ?? "") && /does not exist|schema cache/.test(err.message ?? "");
+}
+
+let warnedMissingUsername = false;
+
+function warnMissingUsername(): void {
+  if (warnedMissingUsername) return;
+  warnedMissingUsername = true;
+  console.warn(
+    "[auth] profiles.username does not exist yet. Username sign-in is off until the migration 20261105170000_int_profile_usernames.sql is applied; email + password sign-in works.",
+  );
+}
+
+/** Test hook: lets the next missing-column read warn again. */
+export function resetUsernameWarning(): void {
+  warnedMissingUsername = false;
+}
+
 export function supabaseDirectory(db: SupabaseClient): Directory {
   return {
     async load(userId) {
@@ -67,15 +112,60 @@ export function supabaseDirectory(db: SupabaseClient): Directory {
       for (const row of (data ?? []) as ProfileRow[]) out.set(row.id, profileFromRow(row));
       return out;
     },
+    async emailForLogin(identifier) {
+      const parsed = parseLoginIdentifier(identifier);
+      if (!parsed) return null;
+      if (parsed.kind === "email") return parsed.email;
+      const { data, error } = await db.from("profiles").select("email").eq("username", parsed.username).maybeSingle<{ email: string }>();
+      if (error) {
+        if (isMissingUsernameColumn(error)) {
+          warnMissingUsername();
+          return null;
+        }
+        throw new Error(`profiles username lookup failed: ${error.message}`);
+      }
+      return data?.email ?? null;
+    },
+    async usernameOf(userId) {
+      const { data, error } = await db.from("profiles").select("username").eq("id", userId).maybeSingle<{ username: string | null }>();
+      if (error) {
+        if (isMissingUsernameColumn(error)) {
+          warnMissingUsername();
+          return { supported: false, username: null };
+        }
+        throw new Error(`profiles username lookup failed: ${error.message}`);
+      }
+      return { supported: true, username: data?.username ?? null };
+    },
+    async setUsername(userId, username) {
+      if (!isValidUsername(username)) return { ok: false, reason: "invalid" };
+      const { error } = await db.from("profiles").update({ username }).eq("id", userId);
+      if (!error) return { ok: true };
+      if (isMissingUsernameColumn(error)) {
+        warnMissingUsername();
+        return { ok: false, reason: "unsupported" };
+      }
+      if (error.code === "23505") return { ok: false, reason: "taken" };
+      if (error.code === "23514") return { ok: false, reason: "invalid" };
+      throw new Error(`profiles username update failed: ${error.message}`);
+    },
   };
 }
 
 export class MemoryDirectory implements Directory {
   readonly signIns: { userId: string; at: Date }[] = [];
   private readonly entries = new Map<string, { profile: Profile; roles: Role[] }>();
+  private readonly usernames = new Map<string, string>();
+  /** false behaves like a database without the username migration. */
+  private readonly supportsUsernames: boolean;
 
-  set(profile: Profile, roles: Role[]): void {
+  constructor(opts: { usernames?: boolean } = {}) {
+    this.supportsUsernames = opts.usernames ?? true;
+  }
+
+  set(profile: Profile, roles: Role[], username?: string): void {
     this.entries.set(profile.id, { profile, roles });
+    if (username !== undefined) this.usernames.set(profile.id, username);
   }
 
   async load(userId: string) {
@@ -94,5 +184,30 @@ export class MemoryDirectory implements Directory {
       if (e) out.set(id, { ...e.profile });
     }
     return out;
+  }
+
+  async emailForLogin(identifier: string) {
+    const parsed = parseLoginIdentifier(identifier);
+    if (!parsed) return null;
+    if (parsed.kind === "email") return parsed.email;
+    if (!this.supportsUsernames) return null;
+    for (const [id, username] of this.usernames) {
+      if (username === parsed.username) return this.entries.get(id)?.profile.email ?? null;
+    }
+    return null;
+  }
+
+  async usernameOf(userId: string): Promise<UsernameLookup> {
+    if (!this.supportsUsernames) return { supported: false, username: null };
+    return { supported: true, username: this.usernames.get(userId) ?? null };
+  }
+
+  async setUsername(userId: string, username: string): Promise<SetUsernameResult> {
+    if (!this.supportsUsernames) return { ok: false, reason: "unsupported" };
+    if (!isValidUsername(username)) return { ok: false, reason: "invalid" };
+    for (const [id, taken] of this.usernames) if (taken === username && id !== userId) return { ok: false, reason: "taken" };
+    if (!this.entries.has(userId)) return { ok: false, reason: "invalid" };
+    this.usernames.set(userId, username);
+    return { ok: true };
   }
 }
