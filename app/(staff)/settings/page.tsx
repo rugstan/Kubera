@@ -8,9 +8,16 @@ export const metadata: Metadata = { title: "Settings" };
 
 const SECTIONS = [
   {
+    href: "/settings/security",
+    title: "Sign-in and security",
+    body: "Your username and password for the staff site, and the authenticator app that confirms each sign-in.",
+    adminOnly: false,
+  },
+  {
     href: "/settings/ai",
     title: "AI models",
     body: "Which model each AI task runs on (mail triage, document extraction, the term-sheet parser and more), its default, its data ceiling and who changed it.",
+    adminOnly: true,
   },
 ] as const;
 
@@ -19,7 +26,7 @@ export default function SettingsPage() {
     <>
       <div className="mb-6">
         <h1 className="font-display text-[32px] font-semibold text-ink">Settings</h1>
-        <p className="mt-1 max-w-2xl text-[15px] text-titanium">Platform settings. Every change is recorded with who made it and why.</p>
+        <p className="mt-1 max-w-2xl text-[15px] text-titanium">Your own sign-in details and the platform settings. Every change is recorded with who made it.</p>
       </div>
       <Suspense fallback={<div className="bento h-40 animate-pulse" aria-label="Loading settings" />}>
         <Sections />
@@ -42,7 +49,7 @@ async function Sections() {
               </Link>
             </h2>
             <p className="mt-1 text-[14px] text-titanium">{s.body}</p>
-            {manage.ok ? null : <p className="mt-2 text-[13px] text-titanium">Read-only for you: {manage.reason.charAt(0).toLowerCase() + manage.reason.slice(1)}</p>}
+            {!s.adminOnly || manage.ok ? null : <p className="mt-2 text-[13px] text-titanium">Read-only for you: {manage.reason.charAt(0).toLowerCase() + manage.reason.slice(1)}</p>}
           </article>
         </li>
       ))}

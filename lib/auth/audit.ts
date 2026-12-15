@@ -12,6 +12,9 @@ export const AUDIT_ACTIONS = [
   "auth.mfa_failed",
   "auth.sign_out",
   "auth.access_denied",
+  // /settings/security: never the password itself.
+  "auth.password_changed",
+  "auth.username_changed",
   "document.view",
   "approval.approve",
   "approval.reject",
