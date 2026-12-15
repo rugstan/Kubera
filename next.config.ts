@@ -11,7 +11,10 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   cacheLife: {
-    rates: { stale: 300, revalidate: 900, expire: 86_400 },
+    // FRED publishes once per business day. The rates cron (app/api/cron/rates,
+    // every 15 minutes) refreshes the "rates" tag as soon as the figures change;
+    // this hourly revalidation is only the fallback if that job stops running.
+    rates: { stale: 300, revalidate: 3_600, expire: 86_400 },
   },
   poweredByHeader: false,
   // Next renders every request from an "HTML-limited" bot (Bingbot, Applebot,

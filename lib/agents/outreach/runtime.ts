@@ -13,7 +13,7 @@ import { supabaseAdmin } from "@/lib/supabase/server";
 import { noopAudit, type OutreachAuditSink } from "./audit";
 import type { Escalation, EscalationSink } from "./escalation";
 import { OutreachSender } from "./sender";
-import { composeSources, supabaseHotLeadIds, type OutreachSources } from "./sources";
+import { composeSources, supabaseHotLeads, type OutreachSources } from "./sources";
 import { MemoryOutreachStore, type OutreachStore } from "./store";
 import { SupabaseOutreachStore } from "./supabase-store";
 import { preApprovedFromEnv } from "./templates";
@@ -90,7 +90,7 @@ export function outreachRuntime(): OutreachRuntime {
     deals: db ? new SupabaseDealDeskStore(db) : new MemoryDealDeskStore(),
     construction: db ? new SupabaseConstructionStore(db) : null,
     leads: rt.leads,
-    hotLeadIds: db ? supabaseHotLeadIds(db) : undefined,
+    hotLeads: db ? supabaseHotLeads(db) : undefined,
   });
   const voiceStore: VoiceStore = db ? new SupabaseVoiceStore(db) : new MemoryVoiceStore();
   const aiVoiceConsents: VoiceConsentStore = db ? new SupabaseVoiceConsentStore(db) : new MemoryVoiceConsentStore();

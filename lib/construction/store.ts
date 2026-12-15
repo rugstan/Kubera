@@ -47,6 +47,8 @@ export interface ConstructionStore {
   insertReport(input: NewReport, now: Date): Promise<ConstructionReport>;
   getReport(id: string): Promise<ConstructionReport | null>;
   listReports(projectId: string): Promise<ConstructionReport[]>;
+  /** listReports for many projects at once (a few chunked reads instead of one per project). Every id is a key, in the order given. */
+  listReportsForProjects(projectIds: readonly string[]): Promise<Map<string, ConstructionReport[]>>;
   /** Applies only while the report is still in `expectedStatus`; otherwise throws ConcurrentUpdateError. */
   updateReport(id: string, expectedStatus: ReportStatus, patch: ReportPatch, now: Date): Promise<ConstructionReport>;
 
@@ -144,6 +146,12 @@ export class MemoryConstructionStore implements ConstructionStore {
 
   async listReports(projectId: string) {
     return [...this.reports.values()].filter((r) => r.projectId === projectId).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)).map((r) => ({ ...r }));
+  }
+
+  async listReportsForProjects(projectIds: readonly string[]) {
+    const out = new Map<string, ConstructionReport[]>();
+    for (const id of projectIds) if (!out.has(id)) out.set(id, await this.listReports(id));
+    return out;
   }
 
   async updateReport(id: string, expectedStatus: ReportStatus, patch: Partial<ConstructionReport>, now: Date) {

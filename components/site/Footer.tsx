@@ -1,3 +1,4 @@
+import { cacheLife } from "next/cache";
 import Link from "next/link";
 import { LEGAL_PAGES } from "@/components/legal/legal";
 import { contactDetails } from "@/content/contact";
@@ -178,5 +179,10 @@ export function Footer() {
 
 async function Year() {
   "use cache";
+  // Explicit, because a scope without cacheLife gets the 15-minute default, and
+  // every page takes the shortest lifetime it contains: the footer would make
+  // each page regenerate every 15 minutes whatever the "rates" profile says.
+  // The year can trail New Year's Day by up to a day.
+  cacheLife("days");
   return new Date().getFullYear();
 }

@@ -83,6 +83,25 @@ describe("server error mapping", () => {
     expect(mapServerFailure(500, null, { contactEmail: "partners@corincommercial.com" }).message).toContain("partners@corincommercial.com");
   });
 
+  it("says a 503 was not saved and offers the phone number when one is configured", () => {
+    const withPhone = mapServerFailure(503, { error: "internal detail" }, { contactEmail: "deals@corincommercial.com", contactPhone: "(415) 555-0100" });
+    expect(withPhone.kind).toBe("server");
+    expect(withPhone.message).toBe(
+      "We couldn't save your request just now, so it has not reached us. Please call us at (415) 555-0100 or email deals@corincommercial.com, or try again in a few minutes.",
+    );
+    expect(withPhone.message).not.toContain("internal detail");
+    // NEXT_PUBLIC_CONTACT_PHONE unset: email only, never an empty "call us at".
+    for (const contactPhone of [undefined, "", "  "]) {
+      const message = mapServerFailure(503, null, { contactEmail: "deals@corincommercial.com", contactPhone }).message;
+      expect(message).toBe("We couldn't save your request just now, so it has not reached us. Please email deals@corincommercial.com, or try again in a few minutes.");
+    }
+    // Other 5xx replies offer the phone number too.
+    expect(mapServerFailure(500, null, { contactPhone: "(415) 555-0100" }).message).toBe(
+      "We couldn't send that just now. Please try again in a moment, or call us at (415) 555-0100 or email deals@corincommercial.com.",
+    );
+    expect(mapServerFailure(502, null).message).toBe("We couldn't send that just now. Please try again in a moment, or email deals@corincommercial.com.");
+  });
+
   it("reduces zod paths to field names and softens developer messages", () => {
     expect(leafOfPath("contact.email")).toBe("email");
     expect(leafOfPath("services.0")).toBe("services");

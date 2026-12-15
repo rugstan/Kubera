@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { NonRetriableError } from "inngest";
 import { describe, expect, it, vi } from "vitest";
-import { CRON_RELAY_JOBS, createCronRelayFunctions, runCronJob } from "./cron-relay";
+import { CRON_RELAY_JOBS, createCronRelayFunctions, cronRelayEnabled, runCronJob } from "./cron-relay";
 
 type Fn = { id: (prefix?: string) => string; opts: { triggers?: { cron?: string }[]; retries?: number } };
 
@@ -46,5 +46,20 @@ describe("cron relay", () => {
     // Every relayed job keeps a daily Vercel run as a floor.
     const vercelPaths = new Set(vercel.crons.map((c) => c.path));
     for (const j of CRON_RELAY_JOBS) expect(vercelPaths.has(j.path), j.path).toBe(true);
+  });
+});
+
+describe("CRON_RELAY", () => {
+  it("keeps the relay on unless it is set to off", () => {
+    expect(cronRelayEnabled({})).toBe(true);
+    expect(cronRelayEnabled({ CRON_RELAY: "" })).toBe(true);
+    expect(cronRelayEnabled({ CRON_RELAY: "on" })).toBe(true);
+    expect(cronRelayEnabled({ CRON_RELAY: "off" })).toBe(false);
+    expect(cronRelayEnabled({ CRON_RELAY: " OFF " })).toBe(false);
+  });
+
+  it("is documented in .env.example and in the VPS cron file", () => {
+    expect(readFileSync(".env.example", "utf8")).toMatch(/^CRON_RELAY=$/m);
+    expect(readFileSync("ops/vps/cron.d-corin", "utf8")).toMatch(/^#.*CRON_RELAY=off/m);
   });
 });

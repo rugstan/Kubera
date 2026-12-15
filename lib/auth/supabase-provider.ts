@@ -18,6 +18,7 @@
 // whoever holds the inbox.
 
 import { createClient, type AuthError as SupabaseAuthError, type Session, type SupabaseClient } from "@supabase/supabase-js";
+import { supabaseFetch } from "@/lib/supabase/fetch";
 import { AuthError, type AuthErrorCode, type AuthProvider } from "./provider";
 import type { Aal, AuthSession, AuthTokens, TotpEnrollment, TotpFactor } from "./types";
 
@@ -71,6 +72,8 @@ export class SupabaseAuthProvider implements AuthProvider {
     private readonly makeClient: (cfg: SupabaseAuthConfig) => SupabaseClient = (cfg) =>
       createClient(cfg.url, cfg.anonKey, {
         auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+        // Request timeout (lib/supabase/fetch.ts): supabase-js has none.
+        global: { fetch: supabaseFetch() },
       }),
   ) {}
 

@@ -45,7 +45,11 @@ export async function POST(req: Request) {
       record_id: payload.record?.id ?? null,
       payload,
     });
-    if (error && error.code !== "23505") console.error("crm event insert failed", error.message);
+    if (error && error.code !== "23505") {
+      // Not stored: answer 5xx so Twenty delivers it again. A duplicate (23505) was stored by an earlier delivery.
+      console.error("crm event insert failed", error.message);
+      return NextResponse.json({ error: "Event not stored" }, { status: 500 });
+    }
   }
   return NextResponse.json({ ok: true });
 }
