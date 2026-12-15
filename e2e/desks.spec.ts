@@ -288,7 +288,7 @@ test("a construction report order waits for broker approval and the CSLB check r
 test("a broker adds a credit box, approves it, and the deal matches it", async ({ page }) => {
   await signIn(page, "/lenders/boxes/new");
   await page.getByLabel("Label").fill("SBA 504 hotels, California (demo)");
-  await page.getByLabel("Lender", { exact: true }).selectOption({ label: "Example Community Bank (demo)" });
+  await page.getByRole("combobox", { name: /^Lender\b/ }).selectOption({ label: "Example Community Bank (demo)" });
   await page.getByRole("group", { name: "Programs" }).getByLabel("SBA 504").check();
   await page.getByRole("textbox", { name: /^States/ }).fill("CA");
   await page.getByLabel("Minimum loan (USD)").fill("1,000,000");
@@ -577,6 +577,116 @@ test("a broker edits a lender's loan types on its page", async ({ page }) => {
   await expect(notice(page, "Loan types set from the suggestions.")).toBeVisible();
   await expect(types.getByRole("list", { name: "Loan types" })).not.toContainText("Mezz / pref");
   await expectAccessibleAndReflows(page, "lender loan types");
+});
+
+test("a broker adds a lender, adds its credit box from its page, approves the box on the box page, and only then does the deal match it", async ({ page }) => {
+  const NAME = "Harbor Hotel Lending (demo)";
+  const submitTo = (p: Page) => section(p, "Ranked lenders").getByRole("checkbox", { name: `Submit to ${NAME}` });
+  await signIn(page, "/lenders/new");
+  const add = page.getByRole("form", { name: "Add a lender" });
+  await add.getByRole("textbox", { name: /^Name/ }).fill(NAME);
+  await add.getByRole("combobox", { name: "Lender category" }).selectOption({ label: "state bank" });
+  await add.getByRole("textbox", { name: /^Category evidence/ }).fill("DFPI charter 0001 (demo)");
+  await add.getByRole("group", { name: "Programs" }).getByRole("checkbox", { name: "SBA 504" }).check();
+  await add.getByRole("textbox", { name: "Minimum loan (USD)" }).fill("1,000,000");
+  await add.getByRole("textbox", { name: "Maximum loan (USD)" }).fill("20,000,000");
+  await add.getByRole("textbox", { name: /^States/ }).fill("CA");
+  await add.getByRole("textbox", { name: /^Primary contact email/ }).fill("deals@harborhotel.example");
+  await expectAccessibleAndReflows(page, "add a lender");
+  await add.getByRole("button", { name: "Add lender" }).click();
+  await expect(page.getByRole("heading", { name: NAME, level: 1 })).toBeVisible();
+  await expect(notice(page, /Next: add its credit box/)).toBeVisible();
+  const lenderUrl = new URL(page.url());
+  const lenderPath = lenderUrl.pathname;
+  const goLive = section(page, "Go-live checklist");
+  await expect(goLive).toContainText("1 of 5 still to do");
+  await expect(goLive.getByRole("listitem").filter({ hasText: "At least one approved credit box" })).toContainText("No credit box yet.");
+  await expect(section(page, "Credit boxes")).toContainText("Next: add its credit box");
+
+  // The new lender is not matched before it has an approved box.
+  await page.goto(`${base}/lenders/deals/${DEALS.hotel}`);
+  await expect(section(page, "Ranked lenders")).toBeVisible();
+  await expect(submitTo(page)).toHaveCount(0);
+
+  // Add its credit box from its page: the lender is chosen and the profile's programs, states and size are filled in.
+  await page.goto(`${base}${lenderPath}`);
+  await section(page, "Credit boxes").getByRole("link", { name: "Add a credit box" }).click();
+  await expect(page).toHaveURL((u) => u.pathname === "/lenders/boxes/new" && u.searchParams.get("lender") === lenderPath.split("/").pop());
+  await expect(page.getByRole("heading", { name: "New credit box", level: 1 })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: /^Lender\b/ })).toHaveValue(lenderPath.split("/").pop()!);
+  await expect(page.getByRole("group", { name: "Programs" }).getByRole("checkbox", { name: "SBA 504" })).toBeChecked();
+  await expect(page.getByRole("textbox", { name: /^States/ })).toHaveValue("CA");
+  await expect(page.getByRole("textbox", { name: "Maximum loan (USD)" })).toHaveValue("20000000");
+  await page.getByRole("textbox", { name: "Label" }).fill("Harbor hotels, California (demo)");
+  await page.getByRole("spinbutton", { name: "Max LTV (%)" }).fill("75");
+  await page.getByRole("button", { name: "Create credit box" }).click();
+
+  // Back on the lender page, in its Credit boxes section: saved, waiting for review.
+  await expect(page).toHaveURL((u) => u.pathname === lenderPath && u.hash === "#credit-boxes");
+  const boxesSection = section(page, "Credit boxes");
+  await expect(boxesSection.getByRole("status")).toHaveText("Saved. The box is waiting for broker review before matching uses it.");
+  const row = boxesSection.getByRole("row").filter({ hasText: "Harbor hotels, California (demo)" });
+  await expect(row.getByText("pending review", { exact: true })).toBeVisible();
+  // No approval on the lender page: the row opens the box.
+  await expect(boxesSection.getByRole("button", { name: /Approve|Verified today/ })).toHaveCount(0);
+  await expectAccessibleAndReflows(page, "lender page with credit boxes");
+
+  await page.goto(`${base}/lenders/deals/${DEALS.hotel}`);
+  await expect(section(page, "Ranked lenders")).toBeVisible();
+  await expect(submitTo(page)).toHaveCount(0);
+
+  await page.goto(`${base}${lenderPath}#credit-boxes`);
+  await section(page, "Credit boxes").getByRole("row").filter({ hasText: "Harbor hotels, California (demo)" }).getByRole("link", { name: "Review Harbor hotels, California (demo)" }).click();
+  await expect(page.getByRole("heading", { name: "Harbor hotels, California (demo)", level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(notice(page, "Harbor hotels, California (demo): approved.")).toBeVisible();
+  await page.getByRole("link", { name: `← ${NAME}` }).click();
+  await expect(page.getByRole("heading", { name: NAME, level: 1 })).toBeVisible();
+  await expect(section(page, "Credit boxes").getByRole("row").filter({ hasText: "Harbor hotels, California (demo)" }).getByText("approved", { exact: true })).toBeVisible();
+  await expect(section(page, "Go-live checklist")).toContainText("Ready: Corin can send this lender deals");
+
+  await page.goto(`${base}/lenders/deals/${DEALS.hotel}`);
+  await expect(submitTo(page)).toBeVisible();
+
+  // The list counts its box.
+  await page.goto(`${base}/lenders?q=harbor`);
+  await expect(section(page, "Lender list").getByRole("link", { name: `1 approved for ${NAME}` })).toHaveAttribute("href", `${lenderPath}#credit-boxes`);
+});
+
+test("a broker edits a lender's lending profile, and the list shows the new size", async ({ page }) => {
+  const FUND = "20000000-0000-4000-8000-000000000002";
+  await signIn(page, `/lenders/${FUND}`);
+  const profile = section(page, "Lending profile");
+  await profile.getByText("Edit lending profile").click();
+  const edit = profile.getByRole("form", { name: "Edit lending profile" });
+  // A refusal names the field, takes focus and keeps what was typed.
+  await edit.getByRole("textbox", { name: "Maximum loan (USD)" }).fill("30,000,000");
+  await edit.getByRole("textbox", { name: "Minimum loan (USD)" }).fill("40,000,000");
+  await edit.getByRole("button", { name: "Save lending profile" }).click();
+  const refused = edit.getByRole("alert").filter({ hasText: "Maximum loan: Maximum loan is below the minimum" });
+  await expect(refused).toBeVisible();
+  await expect(refused).toBeFocused();
+  await expect(edit.getByRole("textbox", { name: "Maximum loan (USD)" })).toHaveValue("30,000,000");
+  await edit.getByRole("textbox", { name: "Minimum loan (USD)" }).fill("500,000");
+  await edit.getByRole("textbox", { name: /^States/ }).fill("CA, AZ");
+  await edit.getByRole("button", { name: "Save lending profile" }).click();
+  await expect(edit.getByRole("status")).toHaveText("Lending profile saved.");
+  await expect(profile.getByText("$500,000.00 – $30,000,000.00")).toBeVisible();
+  await expect(profile.getByText("CA, AZ", { exact: true })).toBeVisible();
+  // A second save from the same (refreshed) form is not refused as stale.
+  await edit.getByRole("textbox", { name: /^States/ }).fill("CA, AZ, NV");
+  await edit.getByRole("button", { name: "Save lending profile" }).click();
+  await expect(edit.getByRole("status")).toHaveText("Lending profile saved.");
+  await expect(profile.getByText("CA, AZ, NV", { exact: true })).toBeVisible();
+  await expectAccessibleAndReflows(page, "lending profile");
+
+  await page.goto(`${base}/lenders?q=fund`);
+  await expect(section(page, "Lender list").getByRole("row").filter({ hasText: "Sample Private Fund (demo)" })).toContainText("$500,000.00 – $30,000,000.00");
+
+  // An old lender-panel link lands on the same lender, keeping its fragment.
+  await page.goto(`${base}/deals/lenders/${FUND}#accounts`);
+  await expect(page).toHaveURL(`${base}/lenders/${FUND}#accounts`);
+  await expect(page.getByRole("heading", { name: "Sample Private Fund (demo)", level: 1 })).toBeVisible();
 });
 
 test("a principal opens a portal link and saves their profile", async ({ page, browser }) => {

@@ -65,7 +65,9 @@ export function LenderBoxes({ lender, boxes, write, now, flash }: { lender: Lend
             const s = boxStaleness(b, now);
             return [
               <span className="flex flex-col gap-1" key="l">
-                <span className="font-medium text-ink">{b.label}</span>
+                <Link className="font-medium text-ink underline-offset-2 hover:underline" href={`/lenders/boxes/${b.id}`}>
+                  {b.label}
+                </Link>
                 <span className="flex flex-wrap gap-1">
                   <Badge tone={STATUS_TONE[b.status]}>{statusLabel(b.status)}</Badge>
                   {b.source === "partner_registration" ? <Badge>registration</Badge> : null}
@@ -82,7 +84,8 @@ export function LenderBoxes({ lender, boxes, write, now, flash }: { lender: Lend
                 when(b.verifiedAt)
               ),
               b.reviewNote ? <span className="break-words">{b.reviewNote}</span> : "—",
-              <Link className="pill pill-glass min-h-11 whitespace-nowrap" href={`/lenders/boxes/${b.id}`} key="r">
+              // `relative` keeps the sr-only text inside the scrolling table, so it never widens the page at 390px.
+              <Link className="pill pill-glass relative min-h-11 whitespace-nowrap" href={`/lenders/boxes/${b.id}`} key="r">
                 Review<span className="sr-only"> {b.label}</span>
               </Link>,
             ];

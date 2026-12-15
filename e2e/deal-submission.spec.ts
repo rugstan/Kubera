@@ -403,4 +403,11 @@ test("an analyst reads the submission without forms", async ({ page }) => {
   await expect(page.getByRole("note").filter({ hasText: "only a broker or administrator can add or edit lenders" })).toBeVisible();
   await expect(page.getByRole("form", { name: "Add a lender" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Add lender" })).toHaveCount(0);
+  // A lender page: its profile and credit boxes read only, with no way to edit, add or approve.
+  await page.goto(`${base}/lenders/20000000-0000-4000-8000-000000000001`);
+  await expect(page.getByRole("heading", { name: "Lending profile", level: 2 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Credit boxes", level: 2 })).toBeVisible();
+  await expect(page.getByText("Edit lending profile")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Add a credit box" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Approve|Verified today/ })).toHaveCount(0);
 });

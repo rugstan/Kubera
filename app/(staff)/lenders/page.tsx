@@ -230,7 +230,8 @@ async function LendersData({ searchParams }: { searchParams: Search }) {
                   <AccountCell accounts={accountsByLender.get(l.id) ?? []} key="acct" lenderId={l.id} lenderName={l.name} write={write} />,
                   l.programs.map((p) => DEAL_PROGRAM_LABELS[p]).join(", ") || "—",
                   boxCounts ? (
-                    <Link className="whitespace-nowrap text-accent underline" href={`/lenders/${l.id}#credit-boxes`} key="b">
+                    // `relative` keeps the sr-only text inside the scrolling table, so it never widens the page at 390px.
+                    <Link className="relative whitespace-nowrap text-accent underline" href={`/lenders/${l.id}#credit-boxes`} key="b">
                       {boxCountLabel(boxCounts.get(l.id))}
                       <span className="sr-only"> for {l.name}</span>
                     </Link>
