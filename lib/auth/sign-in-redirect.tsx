@@ -3,11 +3,13 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useMemo } from "react";
+import { PASSWORD_SETUP_PATH } from "./paths";
 
-type Target = "login" | "refresh" | "mfa" | "denied" | "unavailable";
+type Target = "login" | "refresh" | "mfa" | "denied" | "unavailable" | "password";
 
 const COPY: Record<Target, string> = {
   login: "Sign in to continue.",
+  password: "Choose a password to finish signing in.",
   refresh: "Renewing your session…",
   mfa: "Confirm with your authenticator app to continue.",
   denied: "Your account does not have access to the staff area.",
@@ -30,6 +32,8 @@ export function SignInRedirect({ to, reason }: { to: Target; reason?: string }) 
         return `/access-denied?reason=${encodeURIComponent(reason ?? "not_staff")}`;
       case "unavailable":
         return "/login?error=unavailable";
+      case "password":
+        return PASSWORD_SETUP_PATH;
       default:
         return `/login?next=${next}`;
     }

@@ -32,10 +32,11 @@ vi.mock("next/navigation", () => ({
 const { MemoryAuditSink } = await import("./audit");
 const { MemoryDirectory } = await import("./directory");
 const { FakeAuthProvider } = await import("./fake-provider");
-const { requireStaff, requireUser, staffForMutation, refreshCurrentSession } = await import("./dal");
+const { requireStaff, requireUser, staffForMutation, refreshCurrentSession, verifyStepUpTotp } = await import("./dal");
+const { signedInStaff } = await import("./staff");
 const { completeSignIn } = await import("./flows");
 const { setAuthServices, sessionSigningKey } = await import("./server");
-const { SESSION_COOKIE, LOGIN_COOKIE, encodeSession, decodeSession, toStored } = await import("./session");
+const { SESSION_COOKIE, LOGIN_COOKIE, PASSWORD_SETUP_PATH, encodeSession, decodeSession, toStored } = await import("./session");
 const { totp } = await import("./totp");
 const { setRateLimiter, MemoryRateLimiter } = await import("@/lib/ratelimit");
 type AuthServicesT = import("./server").AuthServices;
@@ -57,14 +58,14 @@ function addPerson(email: string, roles: Role[], opts: { totp?: boolean; active?
   return u;
 }
 
-async function signIn(email: string, aal2 = false) {
+async function signIn(email: string, aal2 = false, opts: { passwordSetup?: boolean } = {}) {
   await provider.sendEmailOtp(email, { redirectTo: "https://corincommercial.com/auth/confirm" });
   let s = await provider.verifyEmailOtp(email, provider.lastEmailFor(email)!.code);
   if (aal2) {
     const [factor] = await provider.listTotpFactors(s);
     s = await provider.verifyTotp(s, factor!.id, totp(SECRET, now));
   }
-  jar.set(SESSION_COOKIE, encodeSession(toStored(s, Math.floor(now / 1000)), sessionSigningKey()));
+  jar.set(SESSION_COOKIE, encodeSession({ ...toStored(s, Math.floor(now / 1000)), ...(opts.passwordSetup ? { passwordSetup: true as const } : {}) }, sessionSigningKey()));
   return s;
 }
 
@@ -156,6 +157,47 @@ describe("requireStaff", () => {
   });
 });
 
+describe("password-setup sessions (signed in with the emailed code)", () => {
+  it("open the security page and nothing else in the staff area", async () => {
+    await signIn("broker@corin.test", true, { passwordSetup: true });
+    expect(await redirectOf(requireStaff("/pipeline"))).toBe(PASSWORD_SETUP_PATH);
+    expect(await redirectOf(requireStaff("/settings/ai"))).toBe(PASSWORD_SETUP_PATH);
+    expect(await redirectOf(requireUser("/portal"))).toBe(PASSWORD_SETUP_PATH);
+    const ctx = await requireStaff("/settings/security");
+    expect(ctx).toMatchObject({ principal: { email: "broker@corin.test" }, passwordSetup: true });
+    expect(await signedInStaff()).toBeNull();
+  });
+
+  it("are refused by server actions except the security page's own", async () => {
+    await signIn("broker@corin.test", true, { passwordSetup: true });
+    expect(await staffForMutation()).toEqual({ ok: false, status: 403, reason: "password_setup" });
+    const r = await staffForMutation({ allowPasswordSetup: true });
+    expect(r).toMatchObject({ ok: true, ctx: { passwordSetup: true } });
+  });
+
+  it("still need MFA first", async () => {
+    await signIn("broker@corin.test", false, { passwordSetup: true });
+    expect(await redirectOf(requireStaff("/settings/security"))).toBe("/mfa?next=%2Fsettings%2Fsecurity");
+    expect(await staffForMutation({ allowPasswordSetup: true })).toEqual({ ok: false, status: 403, reason: "mfa_required" });
+  });
+
+  it("keep the mark through a refresh and a step-up, so a refresh cannot skip the password", async () => {
+    await signIn("broker@corin.test", true, { passwordSetup: true });
+    vi.setSystemTime(now + 3_590_000);
+    expect((await staffForMutation({ allowPasswordSetup: true })).ok).toBe(true);
+    expect(decodeSession(jar.get(SESSION_COOKIE), sessionSigningKey())!.passwordSetup).toBe(true);
+    const step = await verifyStepUpTotp(totp(SECRET, Date.now()));
+    expect(step).toMatchObject({ ok: true, stored: { passwordSetup: true } });
+    expect(decodeSession(jar.get(SESSION_COOKIE), sessionSigningKey())).toEqual(step.ok ? step.stored : null);
+  });
+
+  it("do not affect sessions that signed in with a password", async () => {
+    await signIn("broker@corin.test", true);
+    expect((await requireStaff("/pipeline")).passwordSetup).toBe(false);
+    expect(await signedInStaff()).toMatchObject({ email: "broker@corin.test" });
+  });
+});
+
 describe("requireUser (portal)", () => {
   it("admits portal users at aal1 but still demands MFA from staff", async () => {
     await signIn("borrower@corin.test");
@@ -211,8 +253,21 @@ describe("completeSignIn", () => {
     expect(jar.has(SESSION_COOKIE)).toBe(true);
     expect(jar.has(LOGIN_COOKIE)).toBe(false);
     expect(directory.signIns).toHaveLength(1);
-    expect(audit.events.at(-1)).toMatchObject({ action: "auth.sign_in", ipHash: expect.any(String), userAgent: "vitest" });
+    expect(audit.events.at(-1)).toMatchObject({ action: "auth.sign_in", detail: { method: "password" }, ipHash: expect.any(String), userAgent: "vitest" });
+    expect(decodeSession(jar.get(SESSION_COOKIE), sessionSigningKey())!.passwordSetup).toBeUndefined();
     expect(await completeSignIn(services, await aal1("broker@corin.test"), "https://evil.example")).toBe("/mfa?next=%2Fpipeline");
+  });
+
+  it("sends an email-code sign-in through MFA to the password form, whatever next says, and marks the session", async () => {
+    const dest = await completeSignIn(services, await aal1("broker@corin.test"), "/approvals", { passwordSetup: true });
+    expect(dest).toBe(`/mfa?next=${encodeURIComponent(PASSWORD_SETUP_PATH)}`);
+    expect(decodeSession(jar.get(SESSION_COOKIE), sessionSigningKey())!.passwordSetup).toBe(true);
+    expect(audit.events.at(-1)).toMatchObject({ action: "auth.sign_in", detail: { method: "email_code" } });
+  });
+
+  it("does not mark borrower sessions: they are signed out either way", async () => {
+    expect(await completeSignIn(services, await aal1("borrower@corin.test"), "", { passwordSetup: true })).toBe("/portal?state=use_link");
+    expect(jar.has(SESSION_COOKIE)).toBe(false);
   });
 
   it("signs borrower accounts straight out and points them to their secure link", async () => {

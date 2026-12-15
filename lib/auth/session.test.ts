@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  PASSWORD_SETUP_PATH,
   REFRESH_LEEWAY_SECONDS,
   cookieOptions,
   decodePendingLogin,
@@ -10,8 +11,11 @@ import {
   remainingLifetime,
   safeNextPath,
   sessionMaxAgeSeconds,
+  isSecurityPath,
+  renewStored,
   sessionState,
   toStored,
+  withoutPasswordSetup,
 } from "./session";
 import { STAFF_ROUTE_PREFIXES } from "./staff-routes";
 
@@ -43,6 +47,25 @@ describe("session cookie", () => {
     expect(decodeSession(signed({ v: 1, a: "a", r: "r", e: "1", i: 1 }), KEY)).toBeNull();
     expect(decodeSession(signed({ v: 1, a: "a", r: "r", e: 1, i: 1 }), KEY)).toEqual({ accessToken: "a", refreshToken: "r", expiresAt: 1, issuedAt: 1 });
     expect(decodeSession("x".repeat(9000), KEY)).toBeNull();
+  });
+
+  it("signs the password-setup mark with the rest of the cookie", () => {
+    const setup = { ...stored, passwordSetup: true as const };
+    const value = encodeSession(setup, KEY);
+    expect(decodeSession(value, KEY)).toEqual(setup);
+    // Dropping the mark from the payload breaks the signature.
+    const [, mac] = value.split(".");
+    const stripped = Buffer.from(JSON.stringify({ v: 1, a: "at", r: "rt", e: 10_000, i: 1_000 })).toString("base64url");
+    expect(decodeSession(`${stripped}.${mac}`, KEY)).toBeNull();
+    // Only p: 1 counts.
+    expect(decodeSession(signed({ v: 1, a: "a", r: "r", e: 1, i: 1, p: true }), KEY)).toEqual({ accessToken: "a", refreshToken: "r", expiresAt: 1, issuedAt: 1 });
+  });
+
+  it("keeps the sign-in time and the password-setup mark through refreshes and MFA, and drops the mark once a password is saved", () => {
+    const fresh = { accessToken: "a2", refreshToken: "r2", expiresAt: 20_000, user: { id: "u", email: "e@x.co" }, aal: "aal2" as const };
+    expect(renewStored({ ...stored, passwordSetup: true }, fresh)).toEqual({ accessToken: "a2", refreshToken: "r2", expiresAt: 20_000, issuedAt: 1_000, passwordSetup: true });
+    expect(renewStored(stored, fresh)).toEqual({ accessToken: "a2", refreshToken: "r2", expiresAt: 20_000, issuedAt: 1_000 });
+    expect(withoutPasswordSetup({ ...stored, passwordSetup: true })).toEqual(stored);
   });
 
   it("classifies sessions by token expiry and absolute lifetime", () => {
@@ -90,6 +113,13 @@ describe("safeNextPath", () => {
     expect(safeNextPath("/pipeline?stage=closing")).toBe("/pipeline?stage=closing");
     expect(safeNextPath("/portal")).toBe("/portal");
     expect(safeNextPath("/settings/ai")).toBe("/settings/ai");
+    expect(safeNextPath(PASSWORD_SETUP_PATH)).toBe("/settings/security?setup=1#password");
+    expect(safeNextPath("/settings/security#password")).toBe("/settings/security#password");
+  });
+
+  it("knows the security page, the one page a password-setup session may open", () => {
+    for (const p of ["/settings/security", "/settings/security?setup=1", PASSWORD_SETUP_PATH]) expect(isSecurityPath(p), p).toBe(true);
+    for (const p of ["/settings", "/settings/ai", "/settings/security-extra", "/pipeline?next=/settings/security"]) expect(isSecurityPath(p), p).toBe(false);
   });
 
   it("allows every staff desk in the nav", () => {
@@ -106,6 +136,8 @@ describe("safeNextPath", () => {
     ["sign-in loop", "/login"],
     ["empty", ""],
     ["too long", `/pipeline/${"a".repeat(600)}`],
+    ["fragment with a URL", "/pipeline#https://evil.example"],
+    ["long fragment", `/pipeline#${"a".repeat(65)}`],
   ])("falls back for %s", (_label, input) => {
     expect(safeNextPath(input)).toBe("/pipeline");
   });

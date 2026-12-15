@@ -7,7 +7,7 @@ import { clearSessionCookie, requestFingerprint, sessionForMutation, writeSessio
 import { completeSignIn, emailKey, limited, readPendingLogin, setPendingLogin } from "@/lib/auth/flows";
 import { isAuthError } from "@/lib/auth/provider";
 import { authServices } from "@/lib/auth/server";
-import { safeNextPath, toStored } from "@/lib/auth/session";
+import { renewStored, safeNextPath } from "@/lib/auth/session";
 import { site } from "@/lib/site";
 
 // Sign-in server actions. Each one re-reads the request state itself (never
@@ -153,7 +153,8 @@ export async function verifyMfaAction(_prev: MfaState, formData: FormData): Prom
     await auditQuietly(auth.services.audit, { actorId: auth.session.user.id, actorLabel: label, action: "auth.mfa_failed", ...fp });
     return { error: isAuthError(err) && err.code === "invalid_session" ? "Your sign-in expired. Sign in again." : "That code did not match. Check the time on your phone and try the newest code." };
   }
-  await writeSessionCookie(toStored(upgraded, auth.stored.issuedAt));
+  // The password-setup mark (email-code sign-in) carries over to the aal2 session.
+  await writeSessionCookie(renewStored(auth.stored, upgraded));
   await auditQuietly(auth.services.audit, {
     actorId: auth.session.user.id,
     actorLabel: label,

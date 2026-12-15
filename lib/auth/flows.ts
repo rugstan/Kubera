@@ -8,7 +8,17 @@ import { auditQuietly } from "./audit";
 import { clearSessionCookie, requestFingerprint, writeSessionCookie } from "./dal";
 import { displayName, requiresMfa } from "./policy";
 import type { AuthServices } from "./server";
-import { LOGIN_COOKIE, LOGIN_COOKIE_MAX_AGE_SECONDS, cookieOptions, decodePendingLogin, encodePendingLogin, safeNextPath, toStored, type PendingLogin } from "./session";
+import {
+  LOGIN_COOKIE,
+  LOGIN_COOKIE_MAX_AGE_SECONDS,
+  PASSWORD_SETUP_PATH,
+  cookieOptions,
+  decodePendingLogin,
+  encodePendingLogin,
+  safeNextPath,
+  toStored,
+  type PendingLogin,
+} from "./session";
 import type { AuthSession } from "./types";
 
 // Sign-in steps shared by the server actions and route handlers in app/(auth).
@@ -20,7 +30,7 @@ export const STAFF_HOME = "/pipeline";
 /** Where a borrower or partner who tried the staff sign-in is sent: the portal, told to use their secure link. */
 export const PORTAL_USE_LINK = "/portal?state=use_link";
 
-/** Hashed key for rate limits and logs, so raw emails never become cache or limiter keys. */
+/** Hashed key for rate limits, logs and audit rows, so raw emails and usernames never become cache or limiter keys. */
 export function emailKey(email: string): string {
   return createHash("sha256").update(email.trim().toLowerCase()).digest("hex").slice(0, 32);
 }
@@ -52,8 +62,13 @@ export async function clearPendingLogin(): Promise<void> {
  * are signed out again and sent to the portal, which they open with the
  * secure link their advisor emails them (the portal does not read this
  * session); anyone without an active profile and role goes to access-denied.
+ *
+ * `passwordSetup` is for the emailed code and magic link, which now only set
+ * or reset a password: the session is marked so it opens the security page
+ * and nothing else until a password is saved, and that page is where the
+ * person lands after MFA, whatever `next` said.
  */
-export async function completeSignIn(services: AuthServices, session: AuthSession, next: string): Promise<string> {
+export async function completeSignIn(services: AuthServices, session: AuthSession, next: string, opts: { passwordSetup?: boolean } = {}): Promise<string> {
   const fp = await requestFingerprint();
   const { profile, roles } = await services.directory.load(session.user.id);
   if (!profile || !profile.active || roles.length === 0) {
@@ -70,11 +85,17 @@ export async function completeSignIn(services: AuthServices, session: AuthSessio
     await auditQuietly(services.audit, { actorId: session.user.id, actorLabel: displayName(profile), action: "auth.access_denied", detail: { reason: "not_staff", roles }, ...fp });
     return PORTAL_USE_LINK;
   }
-  await writeSessionCookie(toStored(session, nowSeconds()));
+  await writeSessionCookie({ ...toStored(session, nowSeconds()), ...(opts.passwordSetup ? { passwordSetup: true as const } : {}) });
   await clearPendingLogin();
   await services.directory.recordSignIn(session.user.id, new Date());
-  await auditQuietly(services.audit, { actorId: session.user.id, actorLabel: displayName(profile), action: "auth.sign_in", detail: { aal: session.aal, roles }, ...fp });
-  const dest = next ? safeNextPath(next, STAFF_HOME) : STAFF_HOME;
+  await auditQuietly(services.audit, {
+    actorId: session.user.id,
+    actorLabel: displayName(profile),
+    action: "auth.sign_in",
+    detail: { aal: session.aal, roles, method: opts.passwordSetup ? "email_code" : "password" },
+    ...fp,
+  });
+  const dest = opts.passwordSetup ? PASSWORD_SETUP_PATH : next ? safeNextPath(next, STAFF_HOME) : STAFF_HOME;
   if (session.aal !== "aal2") return `/mfa?next=${encodeURIComponent(dest)}`;
   return dest;
 }

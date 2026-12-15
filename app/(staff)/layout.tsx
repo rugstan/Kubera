@@ -5,6 +5,7 @@ import { Suspense } from "react";
 import { signOutAction } from "@/app/(auth)/actions";
 import { currentSignIn } from "@/lib/auth/dal";
 import { displayName, evaluateStaffAccess } from "@/lib/auth/policy";
+import { PasswordSetupGate } from "@/lib/auth/password-setup-gate";
 import { SignInRedirect } from "@/lib/auth/sign-in-redirect";
 import { HeaderScrollOffset } from "./_components/HeaderScrollOffset";
 // The nav is the single list of staff desks; the Ask button and robots.txt
@@ -90,12 +91,14 @@ async function AccountMenu() {
 /**
  * Renders the page only for signed-in staff with MFA. Anyone else is sent on
  * (sign-in, session refresh, MFA or access denied) with the current path kept.
+ * A session from the emailed code sees only /settings/security until it saves
+ * a password.
  */
 async function StaffGate({ children }: { children: React.ReactNode }) {
   const l = await currentSignIn();
   if (l.status === "signed_in") {
     const d = evaluateStaffAccess({ session: { userId: l.session.user.id, email: l.session.user.email, aal: l.session.aal }, profile: l.profile, roles: l.roles });
-    if (d.kind === "allow") return <>{children}</>;
+    if (d.kind === "allow") return l.passwordSetup ? <PasswordSetupGate>{children}</PasswordSetupGate> : <>{children}</>;
     return <SignInRedirect to={d.kind === "mfa" ? "mfa" : d.kind === "forbidden" ? "denied" : "login"} reason={d.kind === "forbidden" ? d.reason : undefined} />;
   }
   return <SignInRedirect to={l.status === "needs_refresh" ? "refresh" : l.status === "disabled" ? "unavailable" : "login"} />;
