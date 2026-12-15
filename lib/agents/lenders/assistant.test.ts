@@ -303,6 +303,13 @@ describe("the understood form", () => {
     expect(prepareText(`  ${"a".repeat(5_000)}`)).toHaveLength(2_000);
     expect(prepareText("acct SSN 123-45-6789")).toBe("acct SSN [REDACTED:ssn]");
   });
+
+  it.each([1_985, 1_990, 1_994, 1_997, 1_999])("masks a number the 2,000-character cap cuts through (SSN at %i)", (at) => {
+    const text = prepareText(`${"a ".repeat(at / 2)}SSN 123-45-6789 and account 000123456789 then more text`);
+    expect(text.length).toBeLessThanOrEqual(2_000);
+    expect(text).not.toMatch(/123|0001/);
+    expect(prepareText(`${"b ".repeat(at / 2)}${"x".repeat(at % 2)}Guarantor 123456789`)).not.toMatch(/\d{3}/);
+  });
 });
 
 describe("FIELD_QUESTIONS", () => {

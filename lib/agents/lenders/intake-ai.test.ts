@@ -29,7 +29,8 @@ function answer(over: Record<string, unknown> = {}) {
 
 function gatewayAnswering(reply: unknown, extra: Record<string, unknown> = {}) {
   const anthropic = new FakeModelProvider("anthropic", () => ({ text: typeof reply === "string" ? reply : JSON.stringify(reply), ...extra }));
-  return { anthropic, gateway: createGateway({ providers: { anthropic }, tracer: new MemoryTracer() }) };
+  const tracer = new MemoryTracer();
+  return { anthropic, tracer, gateway: createGateway({ providers: { anthropic }, tracer }) };
 }
 
 describe("intake prompt", () => {
@@ -82,6 +83,22 @@ describe("renderIntakeForModel", () => {
   it("maskLoanText leaves ordinary deal facts alone", () => {
     expect(maskLoanText("$4.2M bridge, 70% LTV, call 602-555-0100")).toBe("$4.2M bridge, 70% LTV, call 602-555-0100");
     expect(maskLoanText(`SSN ${SSN}`)).toBe("SSN [REDACTED:ssn]");
+    const money = "Price 4,200,000, loan $12000000, $123456789 total cost, 120000000 dollars, 12000000000 USD, value $ 250000000, 4200000.00, ZIP 85004-1234, 60 units, built 1990";
+    expect(maskLoanText(money)).toBe(money);
+  });
+
+  it.each([
+    ["Guarantor 123456789, Chase checking 000123456789", "Guarantor [REDACTED:ssn], Chase checking [REDACTED:account_number]"],
+    // A shape the shared detector skips as an unissued number still reads as an SSN.
+    ["guarantor 987-65-4321", "guarantor [REDACTED:ssn]"],
+    ["guarantor 123 45 6789.", "guarantor [REDACTED:ssn]."],
+    ["sponsor 123456789.", "sponsor [REDACTED:ssn]."],
+    ["wire to 1234567890123", "wire to [REDACTED:account_number]"],
+    ["savings account 12345678 at the bank", "savings account [REDACTED:account_number] at the bank"],
+    ["DDA #0012345", "DDA #[REDACTED:account_number]"],
+    ["SSN 123-4", "SSN [REDACTED:ssn]"],
+  ])("maskLoanText masks unlabelled restricted numbers in %j", (input, masked) => {
+    expect(maskLoanText(input)).toBe(masked);
   });
 });
 
@@ -168,6 +185,16 @@ describe("readLoanWithAi", () => {
     expect(req.jsonSchema).toBe(INTAKE_SCHEMA);
     expect(req.effort).toBe("low");
     expect(req).not.toHaveProperty("temperature");
+  });
+
+  it("keeps the description and the answer out of the trace", async () => {
+    const { gateway, tracer } = gatewayAnswering(answer());
+    await readLoanWithAi({ text: "$4.2M bridge in Phoenix" }, { gateway });
+    expect(tracer.generations).toHaveLength(1);
+    const gen = tracer.generations[0]!;
+    expect(gen).not.toHaveProperty("input");
+    expect(gen).not.toHaveProperty("output");
+    expect(JSON.stringify([tracer.traces, tracer.generations])).not.toMatch(/Phoenix|4\.2M|PRIVATE_BRIDGE/);
   });
 
   it("masks restricted values before the gateway sees the text", async () => {

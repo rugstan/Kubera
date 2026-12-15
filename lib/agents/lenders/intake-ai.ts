@@ -29,7 +29,7 @@ import { MODELS, type JsonSchema, type ModelGateway } from "@/lib/ai/gateway";
 import { resolveTaskModel } from "@/lib/ai/model-settings";
 import { dealPrograms } from "@/lib/deals/types";
 import { escapeXmlText } from "@/lib/mail/escape";
-import { redactText } from "@/lib/privacy/classification";
+import { REDACTED, redactText } from "@/lib/privacy/classification";
 import { sanitizeIntake, type IntakeField, type IntakeProfile } from "./intake";
 import { assetClasses, lienPositions } from "./types";
 
@@ -40,9 +40,38 @@ export const INTAKE_TIMEOUT_MS = 15_000;
 /** At most this many fields to ask about. */
 export const MAX_ASK = 3;
 
-/** Masks restricted values (SSN, account, routing and card numbers, dates of birth) before any reader sees the text. */
+/** Money words after a bare number: "120000000 dollars", "12000000000 USD", "4200000.00". */
+const NOT_MONEY_AFTER = String.raw`(?!\d|[.,]\d|\s*(?:k|m|mm|mil|million|millions|b|bn|billion|thousand|dollars?|usd)\b)`;
+/** Not after "$", a digit or a decimal or thousands separator. */
+const NOT_MONEY_BEFORE = String.raw`(?<![\d$.,]|\$\s)`;
+const SSN_LABEL = String.raw`\b(?:ssn|social security(?: number| no\.?)?|s\.s\.n\.|itin|tin)\s*(?:#|no\.?|number)?\s*[:=]?\s*`;
+
+/**
+ * What a loan description masks beyond the shared detectors, which want a
+ * label or a valid number. A description is free text, so it is masked by
+ * shape: an SSN with no label or separators, or a long account number, is
+ * still not something the model needs.
+ */
+const LOAN_TEXT_MASKS: readonly { re: RegExp; as: "ssn" | "account_number" }[] = [
+  // An account number after a bank-account word: "checking 000123456789", "DDA #0012345".
+  { re: /(?<=\b(?:checking|savings|dda|bank)(?:\s+(?:account|acct|a\/c))?\s*(?:#|no\.?|number)?\s*[:=]?\s*)\d[\d -]{4,20}\d\b/gi, as: "account_number" },
+  // A labelled SSN cut short: "SSN 123-4".
+  { re: new RegExp(String.raw`(?<=${SSN_LABEL})\d{3}(?:[- ]?\d{1,2}(?:[- ]?\d{1,4})?)?\b`, "gi"), as: "ssn" },
+  // The SSN shape, valid or not: "987-65-4321".
+  { re: /\b\d{3}[- ]\d{2}[- ]\d{4}\b/g, as: "ssn" },
+  // Nine bare digits that are not money: an SSN or TIN with no label.
+  { re: new RegExp(String.raw`${NOT_MONEY_BEFORE}\b\d{9}\b${NOT_MONEY_AFTER}`, "gi"), as: "ssn" },
+  // Ten or more bare digits that are not money: an account number with no label.
+  { re: new RegExp(String.raw`${NOT_MONEY_BEFORE}\b\d{10,}\b${NOT_MONEY_AFTER}`, "gi"), as: "account_number" },
+];
+
+/**
+ * Masks restricted values (SSN, account, routing and card numbers, dates of
+ * birth) before any reader sees the text: the shared detectors, then the
+ * loan-text shapes above. Formatted money ("4,200,000", "$12000000") is kept.
+ */
 export function maskLoanText(text: string): string {
-  return redactText(text, "confidential");
+  return LOAN_TEXT_MASKS.reduce((t, m) => t.replace(m.re, REDACTED(m.as)), redactText(text, "confidential"));
 }
 
 const SYSTEM = `You read a commercial real estate loan that a staff member at a loan brokerage typed in plain English, and return its terms as JSON. A separate rules engine uses those terms to match the loan against lenders' approved credit boxes.
@@ -292,7 +321,8 @@ export async function readLoanWithAi(
         jsonSchema: INTAKE_SCHEMA,
         declared: { level: "confidential", categories: ["borrower", "deal"] },
         onSensitive: "redact",
-        trace: { name: "lenders.intake", metadata: { followUp: Boolean(input.current) } },
+        // The description stays out of the trace even when content tracing is on: the page says it is not saved.
+        trace: { name: "lenders.intake", captureContent: false, metadata: { followUp: Boolean(input.current) } },
         signal: controller.signal,
       }),
       timeout,

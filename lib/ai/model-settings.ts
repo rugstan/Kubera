@@ -141,7 +141,7 @@ export const AI_TASKS: Readonly<Record<AiTaskId, AiTask>> = {
     providers: ["anthropic"],
     dataCeiling: "confidential",
     dataCategories: ["borrower", "deal"],
-    dataNote: "The typed loan description and the current fields; Social Security, account and similar numbers are masked before the call, and nothing is stored.",
+    dataNote: "The typed loan description and the current fields; Social Security, account and similar numbers are masked before the call. Nothing is stored, and the text is kept out of tracing.",
     defaultModel: () => MODELS.claudeMid,
   },
   "prospecting.intro": {

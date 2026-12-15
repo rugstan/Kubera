@@ -45,9 +45,15 @@ export type AssistantOutcome = {
   aiFallback: AiFallbackReason | null;
 };
 
-/** Trims, caps and masks the typed text before any reader sees it. */
+/**
+ * Masks, then caps, the typed text before any reader sees it. Masking first
+ * means a number the cap cuts through is masked whole; the input is bounded
+ * at twice the cap so masking stays cheap.
+ */
 export function prepareText(raw: string): string {
-  return maskLoanText(raw.replace(/\r\n?/g, "\n").trim().slice(0, DESCRIPTION_MAX_CHARS));
+  const masked = maskLoanText(raw.replace(/\r\n?/g, "\n").trim().slice(0, DESCRIPTION_MAX_CHARS * 2));
+  // Drop a mask marker the cap cuts in half, such as "[REDACT".
+  return masked.slice(0, DESCRIPTION_MAX_CHARS).replace(/\[[A-Z_:a-z]*$/, "").trim();
 }
 
 export async function runAssistant(run: AssistantRun, deps: AssistantDeps, fieldErrors: Partial<Record<IntakeField, string>> = {}): Promise<AssistantOutcome> {

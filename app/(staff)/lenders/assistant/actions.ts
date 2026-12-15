@@ -6,7 +6,7 @@
 // AI reads are rate-limited per user; past the limit the text rules run alone.
 
 import { intakeFromForm, prepareText, runAssistant, type AssistantMode } from "@/lib/agents/lenders/assistant";
-import { DESCRIPTION_MAX_CHARS, type AssistantState } from "@/lib/agents/lenders/assistant-view";
+import type { AssistantState } from "@/lib/agents/lenders/assistant-view";
 import { lenderRuntime, modelGateway } from "@/lib/agents/lenders/runtime";
 import { currentStaff } from "@/lib/deals/runtime";
 import { can } from "@/lib/deals/session";
@@ -41,7 +41,8 @@ export async function lenderAssistantAction(prev: AssistantState, form: FormData
 
   try {
     if (mode === "read") {
-      const description = (example || str(form, "description")).slice(0, DESCRIPTION_MAX_CHARS);
+      // Not cut here: prepareText masks the whole text before it caps it.
+      const description = example || str(form, "description");
       if (!description.trim()) return { seq, description: "", error: "Describe the loan first, for example the program, amount, state and LTV.", result: prev.result };
       const { result, readText } = await runAssistant({ mode: "read", description }, deps);
       return { seq, description: readText, error: null, result };
