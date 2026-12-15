@@ -62,19 +62,27 @@ export type AssistantResult = {
 };
 
 export type AssistantState = {
-  /** Increments on every response, so the forms remount with the new values and focus moves. */
+  /** Increments on every response, so the fields form remounts with the new values and focus moves. */
   seq: number;
+  /**
+   * Increments only on a read. The description box remounts with the text as
+   * read then, and is left alone otherwise, so unsaved edits in it survive
+   * Update matches and Apply to the fields.
+   */
+  readSeq: number;
   /** The description as read (restricted values masked). */
   description: string;
   error: string | null;
   result: AssistantResult | null;
 };
 
-export const INITIAL_ASSISTANT_STATE: AssistantState = { seq: 0, description: "", error: null, result: null };
+export const INITIAL_ASSISTANT_STATE: AssistantState = { seq: 0, readSeq: 0, description: "", error: null, result: null };
 
 export const DESCRIPTION_MAX_CHARS = 2_000;
 
 export const AI_OFF_NOTICE = "AI reading is off right now, so this used simple text rules. Check the fields below.";
+/** The AI is on but did not finish this read (timeout, refusal, unreadable answer or error). */
+export const AI_INCOMPLETE_NOTICE = "The AI read didn't finish, so this used simple text rules. Check the fields below.";
 export const RATE_LIMIT_NOTICE = "You have used the AI reader a lot in the last few minutes, so this used simple text rules. Check the fields below, or try again in a few minutes.";
 export const SOURCE_NOTE = "Matches come from the approved credit boxes on the panel; the AI only reads your description.";
 export const PRIVACY_NOTE = "Do not paste Social Security numbers, bank account numbers or other personal identifiers. The description is not saved.";

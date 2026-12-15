@@ -17,7 +17,7 @@
 import type { ModelGateway } from "@/lib/ai/gateway";
 import { formatPhone, telHref } from "@/lib/deals/lender-contacts";
 import { DEAL_PROGRAM_LABELS, type LenderPanelEntry } from "@/lib/deals/types";
-import { AI_OFF_NOTICE, DESCRIPTION_MAX_CHARS, RATE_LIMIT_NOTICE, type AssistantResult, type LenderContactView, type MatchView } from "./assistant-view";
+import { AI_INCOMPLETE_NOTICE, AI_OFF_NOTICE, DESCRIPTION_MAX_CHARS, RATE_LIMIT_NOTICE, type AssistantResult, type LenderContactView, type MatchView } from "./assistant-view";
 import { combineReads, INTAKE_FIELDS, parseLoanDescription, sanitizeIntake, setFields, toDealProfile, workedOutRatios, type IntakeField, type IntakeProfile } from "./intake";
 import { maskLoanText, readLoanWithAi, type AiFallbackReason } from "./intake-ai";
 import { matchLenders, type MatchResult } from "./matcher";
@@ -72,9 +72,16 @@ export async function runAssistant(run: AssistantRun, deps: AssistantDeps, field
   // What this read added or changed: every field on a first read, the changes on a follow-up.
   const found = current ? INTAKE_FIELDS.filter((f) => profile[f] !== current[f]) : setFields(profile);
   const reason: AiFallbackReason | null = ai.ok ? null : ai.reason;
-  const notice = reason === null ? null : reason === "rate_limited" ? RATE_LIMIT_NOTICE : AI_OFF_NOTICE;
+  const notice = reason === null ? null : fallbackNotice(reason);
   const result = await finish({ profile, found, askAbout: ai.ok ? ai.intake.missing : [], aiUsed: ai.ok, notice, fieldErrors }, deps, lendersP);
   return { result, readText: text, aiFallback: reason };
+}
+
+/** The one line shown when the text rules ran alone: off, past the rate limit, or a read that did not finish. */
+export function fallbackNotice(reason: AiFallbackReason): string {
+  if (reason === "rate_limited") return RATE_LIMIT_NOTICE;
+  if (reason === "no_gateway" || reason === "model_unavailable") return AI_OFF_NOTICE;
+  return AI_INCOMPLETE_NOTICE;
 }
 
 /** Matches the final fields. LTV and LTC are worked out here, from the fields as they stand, so they always follow the loan amount. */

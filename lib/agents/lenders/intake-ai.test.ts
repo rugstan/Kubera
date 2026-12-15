@@ -217,9 +217,12 @@ describe("readLoanWithAi", () => {
     expect(await readLoanWithAi({ text }, { gateway: failing })).toMatchObject({ ok: false, reason: "model_error:TypeError" });
   });
 
-  it("gives up after the timeout", async () => {
-    const slow = createGateway({ providers: { anthropic: new FakeModelProvider("anthropic", () => new Promise(() => {})) }, tracer: new MemoryTracer() });
+  it("gives up after the timeout and aborts the request", async () => {
+    const anthropic = new FakeModelProvider("anthropic", () => new Promise(() => {}));
+    const slow = createGateway({ providers: { anthropic }, tracer: new MemoryTracer() });
     expect(await readLoanWithAi({ text: "$4.2M bridge" }, { gateway: slow, timeoutMs: 20 })).toMatchObject({ ok: false, reason: "timeout" });
+    expect(anthropic.requests).toHaveLength(1);
+    expect(anthropic.requests[0]!.signal?.aborted).toBe(true);
   });
 
   it("reports a routing refusal", async () => {

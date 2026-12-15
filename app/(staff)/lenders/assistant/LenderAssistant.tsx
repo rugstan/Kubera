@@ -17,9 +17,11 @@ import {
 import type { IntakeField, IntakeProfile } from "@/lib/agents/lenders/intake";
 
 // The lender assistant's forms and results. Both forms post to one server
-// action; each response bumps `seq`, which remounts the forms with the values
-// the server read (React resets a form after its action anyway) and moves
-// focus to the results heading, or to the message when there is one.
+// action. Each response bumps `seq`, which remounts the fields form with the
+// values the server read (React resets a form after its action anyway) and
+// moves focus to the results heading, or to the message when there is one.
+// The description form remounts only on a read (`readSeq`), so text typed in
+// it but not yet read survives Update matches and Apply to the fields.
 
 type Option = { value: string; label: string };
 export type AssistantOptions = { programs: Option[]; states: Option[]; assetClasses: Option[]; fieldLabels: Readonly<Record<IntakeField, string>> };
@@ -54,7 +56,7 @@ export function LenderAssistant({ action, options }: { action: (prev: AssistantS
         <h2 className="text-lg font-semibold text-ink" id="describe-heading">
           Describe the loan
         </h2>
-        <form action={formAction} aria-busy={pending || undefined} aria-labelledby="describe-heading" className="mt-4 space-y-4" key={`read-${state.seq}`}>
+        <form action={formAction} aria-busy={pending || undefined} aria-labelledby="describe-heading" className="mt-4 space-y-4" key={`read-${state.readSeq}`}>
           <input name="intent" type="hidden" value="read" />
           <label className="block" htmlFor="loan-description">
             <span className="field-label">Loan description</span>

@@ -134,6 +134,28 @@ afterEach(() => {
 });
 
 describe("lenderAssistantAction", () => {
+  it("refuses a malformed previous state with the sign-in message, not an error", async () => {
+    signedIn.mockResolvedValue(null);
+    const s = await actions.lenderAssistantAction(null as unknown as typeof view.INITIAL_ASSISTANT_STATE, form({ intent: "read", description: BRIEF }));
+    expect(s).toMatchObject({ seq: 1, error: expect.stringMatching(/Sign in/), result: null });
+    signedIn.mockResolvedValue(analyst);
+    useGateway(null, {}, false);
+    const ok = await actions.lenderAssistantAction(null as unknown as typeof view.INITIAL_ASSISTANT_STATE, form({ intent: "read", description: BRIEF }));
+    expect(ok).toMatchObject({ seq: 1, readSeq: 1, error: null });
+  });
+
+  it("moves readSeq only on a read, so an update leaves unsaved text in the description box", async () => {
+    useGateway(null, {}, false);
+    const first = await read(BRIEF);
+    expect([first.seq, first.readSeq]).toEqual([1, 1]);
+    const updated = await actions.lenderAssistantAction(first, form({ intent: "update", description: first.description, program: "PRIVATE_BRIDGE" }));
+    expect([updated.seq, updated.readSeq]).toEqual([2, 1]);
+    const refined = await actions.lenderAssistantAction(updated, form({ intent: "refine", description: first.description, program: "PRIVATE_BRIDGE", followUp: "in Texas" }));
+    expect([refined.seq, refined.readSeq]).toEqual([3, 1]);
+    const again = await read("$3M bridge in Texas", refined);
+    expect([again.seq, again.readSeq]).toEqual([4, 4]);
+  });
+
   it("refuses without a staff session", async () => {
     signedIn.mockResolvedValue(null);
     const s = await read(BRIEF);
@@ -171,10 +193,10 @@ describe("lenderAssistantAction", () => {
     expect(limiterKeys).toEqual([]); // nothing counted while the AI is off
   });
 
-  it("when the model refuses, falls back to the rules quietly", async () => {
+  it("when the model refuses, falls back to the rules and says the AI read did not finish", async () => {
     useGateway(AI_ANSWER, { stopReason: "refusal" });
     const s = await read(BRIEF);
-    expect(s.result?.notice).toBe(view.AI_OFF_NOTICE);
+    expect(s.result?.notice).toBe(view.AI_INCOMPLETE_NOTICE);
     expect(s.result?.profile.debtYieldPct).toBeNull();
     expect(s.result?.match?.ranked).toHaveLength(1);
   });

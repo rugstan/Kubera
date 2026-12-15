@@ -4,7 +4,7 @@ import { FakeModelProvider } from "@/lib/ai/gateway/fake";
 import { checkUnit } from "@/lib/ai/guardrails";
 import { MemoryTracer } from "@/lib/langfuse";
 import { contactView, intakeFromForm, parseDollars, prepareText, runAssistant, type AssistantDeps } from "./assistant";
-import { AI_OFF_NOTICE, FIELD_QUESTIONS, RATE_LIMIT_NOTICE } from "./assistant-view";
+import { AI_INCOMPLETE_NOTICE, AI_OFF_NOTICE, FIELD_QUESTIONS, RATE_LIMIT_NOTICE } from "./assistant-view";
 import { emptyIntake, INTAKE_FIELDS } from "./intake";
 import { creditBox, NOW, panelLender } from "./test-fixtures";
 
@@ -146,8 +146,22 @@ describe("runAssistant: read", () => {
     const anthropic = new FakeModelProvider("anthropic", { stopReason: "refusal", text: "" });
     const { result, aiFallback } = await runAssistant({ mode: "read", description: BRIEF }, deps({ gateway: createGateway({ providers: { anthropic }, tracer: new MemoryTracer() }) }));
     expect(aiFallback).toBe("model_refused");
-    expect(result.notice).toBe(AI_OFF_NOTICE);
+    // The AI is on; it did not finish this read.
+    expect(result.notice).toBe(AI_INCOMPLETE_NOTICE);
     expect(result.profile.program).toBe("PRIVATE_BRIDGE");
+  });
+
+  it("says the AI read did not finish after a timeout or a bad answer, and that it is off only when it is", async () => {
+    const slow = new FakeModelProvider("anthropic", () => new Promise(() => {}));
+    const timedOut = await runAssistant({ mode: "read", description: BRIEF }, deps({ gateway: createGateway({ providers: { anthropic: slow }, tracer: new MemoryTracer() }), timeoutMs: 20 }));
+    expect([timedOut.aiFallback, timedOut.result.notice]).toEqual(["timeout", AI_INCOMPLETE_NOTICE]);
+    const garbled = new FakeModelProvider("anthropic", { text: "{not json" });
+    const invalid = await runAssistant({ mode: "read", description: BRIEF }, deps({ gateway: createGateway({ providers: { anthropic: garbled }, tracer: new MemoryTracer() }) }));
+    expect([invalid.aiFallback, invalid.result.notice]).toEqual(["model_output_invalid", AI_INCOMPLETE_NOTICE]);
+    const noKey = createGateway({ providers: { anthropic: new FakeModelProvider("anthropic", {}, false) }, tracer: new MemoryTracer() });
+    const off = await runAssistant({ mode: "read", description: BRIEF }, deps({ gateway: noKey }));
+    expect([off.aiFallback, off.result.notice]).toEqual(["model_unavailable", AI_OFF_NOTICE]);
+    expect(AI_INCOMPLETE_NOTICE).toBe("The AI read didn't finish, so this used simple text rules. Check the fields below.");
   });
 
   it("skips the AI past the rate limit, with a friendly message, and never calls the model", async () => {
