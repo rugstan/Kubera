@@ -107,12 +107,20 @@ export function buildTicker(b: Benchmarks, changes: Partial<Record<keyof Benchma
 /**
  * Benchmarks plus derived program rates, cached (the "rates" profile, an hour)
  * and tagged so the rates cron can refresh it as soon as FRED publishes.
+ *
+ * A snapshot with fallback figures (FRED unreachable while this rendered) is
+ * cached for minutes only: the cron never refreshes the tag for a fallback
+ * (it only compares live figures), so under the hourly profile the pages
+ * would keep showing indicative values for up to an hour after FRED is back.
  */
 export async function getMarketSnapshot(): Promise<MarketSnapshot> {
   "use cache";
-  cacheLife("rates");
   cacheTag("rates");
-  return fetchMarketSnapshot();
+  const snap = await fetchMarketSnapshot();
+  // One cacheLife call per run (next/cache, "Conditional cache lifetimes").
+  if (snap.live) cacheLife("rates");
+  else cacheLife("minutes");
+  return snap;
 }
 
 /** The same snapshot read straight from FRED, bypassing the cache (the rates cron). */

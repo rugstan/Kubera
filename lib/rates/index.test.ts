@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FALLBACK_BENCHMARKS, FALLBACK_BENCHMARKS_AS_OF } from "@/lib/sizing/assumptions";
 
-vi.mock("next/cache", () => ({ cacheLife: () => {}, cacheTag: () => {} }));
+const cache = vi.hoisted(() => ({ lives: [] as unknown[] }));
+vi.mock("next/cache", () => ({ cacheLife: (profile: unknown) => cache.lives.push(profile), cacheTag: () => {} }));
 
 const { fetchMarketSnapshot, getMarketSnapshot, sameSnapshot } = await import("./index");
 
@@ -9,6 +10,7 @@ const csv = (rows: [string, number][]) => ["observation_date,X", ...rows.map(([d
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  cache.lives.length = 0;
 });
 
 describe("getMarketSnapshot", () => {
@@ -72,5 +74,28 @@ describe("the rates cache profile", () => {
   it("revalidates hourly as the fallback to the rates cron, and expires after a day", async () => {
     const { default: config } = await import("@/next.config");
     expect(config.cacheLife?.rates).toEqual({ stale: 300, revalidate: 3_600, expire: 86_400 });
+  });
+});
+
+describe("getMarketSnapshot cache lifetime", () => {
+  it("keeps live figures for the hourly rates profile", async () => {
+    vi.stubGlobal("fetch", async () => new Response(csv([["2026-10-29", 4.1], ["2026-10-30", 4.12]])));
+    expect((await getMarketSnapshot()).live).toBe(true);
+    expect(cache.lives).toEqual(["rates"]);
+  });
+
+  it("keeps fallback figures for minutes only, so pages return to live figures soon after FRED does", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("offline");
+    });
+    expect((await getMarketSnapshot()).live).toBe(false);
+    expect(cache.lives).toEqual(["minutes"]);
+  });
+
+  it("treats a snapshot with any fallen-back series as a fallback", async () => {
+    let n = 0;
+    vi.stubGlobal("fetch", async () => (n++ === 0 ? new Response(csv([["2099-01-02", 4]])) : new Response("", { status: 503 })));
+    expect((await getMarketSnapshot()).live).toBe(false);
+    expect(cache.lives).toEqual(["minutes"]);
   });
 });
