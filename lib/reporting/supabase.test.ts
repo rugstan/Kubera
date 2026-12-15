@@ -16,9 +16,10 @@ describe("row mapping", () => {
   });
 
   it("reads stage entries from audit rows and skips rows without a stage", () => {
-    expect(mapStageEntry({ row_id: "d1", occurred_at: "t", action: "INSERT", new_row: { stage: "intake" } })).toEqual({ dealId: "d1", stage: "intake", at: "t" });
-    expect(mapStageEntry({ row_id: "d1", occurred_at: "t", action: "UPDATE", new_row: { title: "x" } })).toBeNull();
-    expect(mapStageEntry({ row_id: "d1", occurred_at: "t", action: "UPDATE", new_row: null })).toBeNull();
+    expect(mapStageEntry({ row_id: "d1", occurred_at: "t", action: "INSERT", stage: "intake" })).toEqual({ dealId: "d1", stage: "intake", at: "t" });
+    // new_row->>stage is null when the row has no stage key, or no new_row at all.
+    expect(mapStageEntry({ row_id: "d1", occurred_at: "t", action: "UPDATE", stage: null })).toBeNull();
+    expect(mapStageEntry({ row_id: "d1", occurred_at: "t", action: "UPDATE", stage: "" })).toBeNull();
   });
 
   it("converts numeric strings from bigint columns", () => {
@@ -65,8 +66,8 @@ describe("SupabaseReportingSource", () => {
     const { db, calls } = fakeDb({
       deals: [{ id: "d1", title: "A", name: "A", program: "HUD_232", stage: "intake", status: "active", loan_amount_cents: 100, loan_amount_usd: 1, lead_id: null, created_at: "2026-10-01T00:00:00Z", stage_entered_at: null, closed_on: null }],
       audit_log: [
-        { row_id: "d1", occurred_at: "2026-10-01T00:00:00Z", action: "INSERT", new_row: { stage: "intake" } },
-        { row_id: "d1", occurred_at: "2026-10-02T00:00:00Z", action: "UPDATE", new_row: { stage: "engaged" } },
+        { row_id: "d1", occurred_at: "2026-10-01T00:00:00Z", action: "INSERT", stage: "intake" },
+        { row_id: "d1", occurred_at: "2026-10-02T00:00:00Z", action: "UPDATE", stage: "engaged" },
       ],
       fee_ledger: fees,
       lender_panel: [{ id: "l1", name: "Bank", category: "STATE_BANK", broker_friendly: true }],
@@ -79,6 +80,8 @@ describe("SupabaseReportingSource", () => {
     expect(loaded.leads[0]!.source).toBe("express_qualifier");
 
     const audit = calls.find((c) => c.table === "audit_log")!;
+    // Only the stage is read out of new_row, never the whole jsonb row.
+    expect(audit.ops).toContainEqual(["select", ["row_id, occurred_at, action, stage:new_row->>stage"]]);
     expect(audit.ops).toContainEqual(["eq", ["table_name", "deals"]]);
     expect(audit.ops).toContainEqual(["or", ["action.eq.INSERT,changed.cs.{stage}"]]);
     // Three pages of up to 1,000 rows for the ledger.
@@ -106,7 +109,7 @@ describe("SupabaseReportingSource", () => {
     const f = reportingFixture();
     const { db } = fakeDb({
       deals: f.deals.map((d) => ({ id: d.id, title: d.title, name: d.title, program: d.program, stage: d.stage, status: d.status, loan_amount_cents: d.loanAmountCents, loan_amount_usd: null, lead_id: d.leadId, created_at: d.createdAt, stage_entered_at: d.stageEnteredAt, closed_on: d.closedOn })),
-      audit_log: f.stageEntries.map((e) => ({ row_id: e.dealId, occurred_at: e.at, action: "UPDATE", new_row: { stage: e.stage } })),
+      audit_log: f.stageEntries.map((e) => ({ row_id: e.dealId, occurred_at: e.at, action: "UPDATE", stage: e.stage })),
       fee_ledger: f.fees.map((x) => ({ id: x.id, deal_id: x.dealId, entry_kind: x.entryKind, payer: x.payer, payee: x.payee, status: x.status, amount_cents: x.amountCents, earned_on: x.earnedOn, created_at: x.createdAt, invoice_id: x.invoiceId })),
       invoices: f.invoices.map((i) => ({ id: i.id, deal_id: i.dealId, number: i.number, status: i.status, total_cents: i.totalCents, lines: i.lines })),
       lender_outreach: f.outreach.map((o) => ({ id: o.id, deal_id: o.dealId, lender_id: o.lenderId, status: o.status, created_at: o.createdAt, updated_at: o.updatedAt, sent_at: o.sentAt })),

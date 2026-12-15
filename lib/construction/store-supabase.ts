@@ -1,5 +1,6 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { chunk, selectAllPages } from "@/lib/supabase/batch";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { fromRow, normalizeTimestamps, numberOrNull, toRow } from "./rows";
 import {
@@ -95,6 +96,19 @@ export class SupabaseConstructionStore implements ConstructionStore {
     const { data, error } = await this.db.from("construction_reports").select().eq("project_id", projectId).order("created_at").order("id");
     if (error) fail("list reports", error);
     return (data ?? []).map(report);
+  }
+
+  async listReportsForProjects(projectIds: readonly string[]) {
+    const out = new Map<string, ConstructionReport[]>();
+    for (const id of projectIds) out.set(id, []);
+    // Project ids go 100 to a request (the list is in the URL); each request reads every page.
+    for (const part of chunk([...out.keys()])) {
+      const rows = await selectAllPages<Row>("construction store: list reports", (from, to) =>
+        this.db.from("construction_reports").select().in("project_id", part).order("project_id").order("created_at").order("id").range(from, to),
+      );
+      for (const r of rows) out.get(String(r.project_id))?.push(report(r));
+    }
+    return out;
   }
 
   async updateReport(id: string, expectedStatus: ReportStatus, patch: ReportPatch) {

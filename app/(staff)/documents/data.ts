@@ -1,5 +1,6 @@
 import "server-only";
 import type { StaffContext } from "@/lib/auth/dal";
+import { chunk } from "@/lib/supabase/batch";
 import { DOCUMENT_BUCKET, supabaseAdmin } from "@/lib/supabase/server";
 import { DEMO_DOCUMENTS } from "./demo";
 import { SIGNED_URL_TTL_SECONDS, scanStatusOf, type StaffDocument } from "./model";
@@ -36,21 +37,28 @@ function toDocument(r: DocumentRow, deal?: { id: string; name: string }): StaffD
 
 export type DocumentFilter = { dealId?: string; kind?: string };
 
-export async function listDocuments(ctx: StaffContext, filter: DocumentFilter = {}): Promise<StaffDocument[]> {
+export type DocumentList = {
+  documents: StaffDocument[];
+  /** The deal lookup failed: the files are listed without their deals. */
+  dealNamesUnavailable: boolean;
+};
+
+export async function listDocuments(ctx: StaffContext, filter: DocumentFilter = {}): Promise<DocumentList> {
   if (ctx.services.mode === "fake") {
-    return DEMO_DOCUMENTS.filter((d) => (!filter.dealId || d.dealId === filter.dealId) && (!filter.kind || d.kind === filter.kind)).sort((a, b) =>
+    const documents = DEMO_DOCUMENTS.filter((d) => (!filter.dealId || d.dealId === filter.dealId) && (!filter.kind || d.kind === filter.kind)).sort((a, b) =>
       a.createdAt < b.createdAt ? 1 : -1,
     );
+    return { documents, dealNamesUnavailable: false };
   }
   const db = ctx.services.userClient(ctx.accessToken);
-  if (!db) return [];
+  if (!db) return { documents: [], dealNamesUnavailable: false };
 
   let leadIds: string[] | undefined;
   const dealsById = new Map<string, { id: string; name: string; lead_id: string | null }>();
   if (filter.dealId) {
     const { data, error } = await db.from("deals").select("id, name, lead_id").eq("id", filter.dealId).maybeSingle<{ id: string; name: string; lead_id: string | null }>();
     if (error) throw new Error(`deal lookup failed: ${error.message}`);
-    if (!data?.lead_id) return [];
+    if (!data?.lead_id) return { documents: [], dealNamesUnavailable: false };
     leadIds = [data.lead_id];
     dealsById.set(data.id, data);
   }
@@ -62,14 +70,21 @@ export async function listDocuments(ctx: StaffContext, filter: DocumentFilter = 
   if (error) throw new Error(`documents query failed: ${error.message}`);
   const rows = (data ?? []) as DocumentRow[];
 
-  const byLead = new Map<string, { id: string; name: string }>();
-  for (const d of dealsById.values()) if (d.lead_id) byLead.set(d.lead_id, d);
+  const known = new Map<string, { id: string; name: string }>();
+  for (const d of dealsById.values()) if (d.lead_id) known.set(d.lead_id, d);
+  // Up to 500 lead ids: sent in chunks so the request URL stays short (lib/supabase/batch.ts).
+  const byLead = new Map(known);
   const missing = [...new Set(rows.map((r) => r.lead_id))].filter((id) => !byLead.has(id));
-  if (missing.length > 0) {
-    const { data: deals } = await db.from("deals").select("id, name, lead_id").in("lead_id", missing);
+  for (const part of chunk(missing)) {
+    const { data: deals, error: dealsError } = await db.from("deals").select("id, name, lead_id").in("lead_id", part);
+    if (dealsError) {
+      // The files still list; their deals are left blank rather than half filled in (as the pipeline's MLDS column).
+      console.error("[documents] deal lookup failed:", dealsError.message);
+      return { documents: rows.map((r) => toDocument(r, known.get(r.lead_id))), dealNamesUnavailable: true };
+    }
     for (const d of (deals ?? []) as { id: string; name: string; lead_id: string }[]) byLead.set(d.lead_id, d);
   }
-  return rows.map((r) => toDocument(r, byLead.get(r.lead_id)));
+  return { documents: rows.map((r) => toDocument(r, byLead.get(r.lead_id))), dealNamesUnavailable: false };
 }
 
 export async function getDocument(ctx: StaffContext, id: string): Promise<StaffDocument | null> {

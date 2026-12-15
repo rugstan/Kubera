@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { supabaseFetch } from "@/lib/supabase/fetch";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { supabaseAuditSink, MemoryAuditSink, type AuditSink } from "./audit";
 import { resolveAuthMode } from "./config";
@@ -68,7 +69,7 @@ export function authServices(): AuthServices | null {
         userClient: (accessToken) =>
           createClient(mode.url, mode.anonKey, {
             auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-            global: { headers: { Authorization: `Bearer ${accessToken}` } },
+            global: { headers: { Authorization: `Bearer ${accessToken}` }, fetch: supabaseFetch() },
           }),
       };
       return cached;

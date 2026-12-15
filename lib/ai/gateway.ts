@@ -16,7 +16,7 @@
 // mail classifier falls back to rules).
 
 import { assertRoutable, isModelProvider, prepareForRoute, providerForModel, RoutingRefusedError, type ModelProvider, type RouteDecision } from "@/lib/ai/routing";
-import { getTracer, type Tracer } from "@/lib/langfuse";
+import { flushTraces, getTracer, type Tracer } from "@/lib/langfuse";
 import { AnthropicProvider } from "./gateway/anthropic";
 import { NVIDIA_BASE_URL, OpenAICompatibleProvider, XAI_BASE_URL } from "./gateway/openai-compatible";
 import {
@@ -58,6 +58,8 @@ export type GatewayDeps = {
   providers: Partial<Record<ModelProvider, ModelProviderClient>>;
   tracer?: Tracer;
   now?: () => number;
+  /** Wait for the trace flush before returning; default awaitTraceFlush() (lib/langfuse): yes on Vercel, no on the VPS. */
+  awaitFlush?: boolean;
 };
 
 /**
@@ -187,7 +189,8 @@ export function createGateway(deps: GatewayDeps): ModelGateway {
         trace.end({ level: "ERROR" });
         throw err;
       } finally {
-        await tracer.flush();
+        // Awaited on serverless (Vercel), in the background on a long-lived server.
+        await flushTraces(tracer, deps.awaitFlush);
       }
     },
   };
