@@ -58,12 +58,18 @@ export function mapDeal(r: DealRow): ReportDeal {
   };
 }
 
-export type AuditRow = { row_id: string; occurred_at: string; action: string; new_row: Record<string, unknown> | null };
+/** A deals audit_log row as read below: only the stage is taken out of `new_row` (AUDIT_STAGE_COLUMNS). */
+export type AuditRow = { row_id: string; occurred_at: string; action: string; stage: string | null };
+
+/**
+ * PostgREST reads `new_row->>stage` in the database, so each row carries one
+ * short string instead of the whole deal (every column of it, as jsonb).
+ */
+export const AUDIT_STAGE_COLUMNS = "row_id, occurred_at, action, stage:new_row->>stage";
 
 /** Stage entries from the deals audit trail: the INSERT and every update that changed `stage`. */
 export function mapStageEntry(r: AuditRow): StageEntry | null {
-  const stage = r.new_row?.stage;
-  return typeof stage === "string" && stage ? { dealId: r.row_id, stage, at: r.occurred_at } : null;
+  return typeof r.stage === "string" && r.stage ? { dealId: r.row_id, stage: r.stage, at: r.occurred_at } : null;
 }
 
 export type FeeRow = {
@@ -122,7 +128,7 @@ export class SupabaseReportingSource implements ReportingSource {
       ),
       // INSERT rows carry the first stage; UPDATE rows that touched `stage` carry each move.
       fetchAll<AuditRow>("audit_log", (a, b) =>
-        db.from("audit_log").select("row_id, occurred_at, action, new_row").eq("table_name", "deals").or("action.eq.INSERT,changed.cs.{stage}").order("id").range(a, b),
+        db.from("audit_log").select(AUDIT_STAGE_COLUMNS).eq("table_name", "deals").or("action.eq.INSERT,changed.cs.{stage}").order("id").range(a, b),
       ),
       fetchAll<FeeRow>("fee_ledger", (a, b) => db.from("fee_ledger").select("id, deal_id, entry_kind, payer, payee, status, amount_cents, earned_on, created_at, invoice_id").order("created_at").range(a, b)),
       fetchAll<InvoiceRow>("invoices", (a, b) => db.from("invoices").select("id, deal_id, number, status, total_cents, lines").order("created_at").range(a, b)),
