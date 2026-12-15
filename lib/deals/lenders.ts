@@ -21,32 +21,52 @@ export function lenderStaleness(l: Pick<LenderPanelEntry, "verifiedAt">, now: Da
   return { stale: false, ageDays, reason: null };
 }
 
-export const lenderInputSchema = z
-  .object({
-    partnerId: z.uuid().nullable().default(null),
-    name: z.string().trim().min(2).max(160),
-    category: z.enum(lenderCategories),
-    categoryEvidenceRef: z.string().trim().max(200).nullable().default(null),
-    programs: z.array(z.enum(dealPrograms)).min(1, "Pick at least one program"),
-    loanTypes: z.array(z.enum(lenderLoanTypes)).max(lenderLoanTypes.length).default([]).transform((t) => sortLoanTypes(t)),
-    minLoanCents: z.number().int().nonnegative().nullable().default(null),
-    maxLoanCents: z.number().int().nonnegative().nullable().default(null),
-    states: z.array(z.string().trim().length(2).toUpperCase()).default([]),
-    assetTypes: z.array(z.string().trim().min(1).max(60)).default([]),
-    appetiteNotes: z.string().trim().max(2_000).nullable().default(null),
-    brokerFriendly: z.boolean().default(false),
-    feeSplitKind: z.enum(feeSplitKinds).default("none"),
-    feeSplitValue: z.number().finite().nonnegative().default(0),
-    feeAgreementRef: z.string().trim().max(300).nullable().default(null),
-    verifiedAt: z.iso.datetime({ offset: true }).nullable().default(null),
-    verifiedBy: z.string().trim().max(120).nullable().default(null),
-    active: z.boolean().default(true),
-  })
-  .superRefine((l, ctx) => {
-    if (l.minLoanCents !== null && l.maxLoanCents !== null && l.minLoanCents > l.maxLoanCents) ctx.addIssue({ code: "custom", path: ["maxLoanCents"], message: "Maximum loan is below the minimum" });
-    if ((l.feeSplitKind === "percent_of_loan" || l.feeSplitKind === "percent_of_lender_fee") && l.feeSplitValue > 100) ctx.addIssue({ code: "custom", path: ["feeSplitValue"], message: "Percent splits cannot exceed 100" });
-    if (l.feeSplitKind !== "none" && !l.feeAgreementRef) ctx.addIssue({ code: "custom", path: ["feeAgreementRef"], message: "A fee split needs the signed fee / correspondent agreement on file" });
-  });
+const lenderFields = {
+  partnerId: z.uuid().nullable().default(null),
+  name: z.string().trim().min(2).max(160),
+  category: z.enum(lenderCategories),
+  categoryEvidenceRef: z.string().trim().max(200).nullable().default(null),
+  programs: z.array(z.enum(dealPrograms)).min(1, "Pick at least one program"),
+  loanTypes: z.array(z.enum(lenderLoanTypes)).max(lenderLoanTypes.length).default([]).transform((t) => sortLoanTypes(t)),
+  minLoanCents: z.number().int().nonnegative().nullable().default(null),
+  maxLoanCents: z.number().int().nonnegative().nullable().default(null),
+  states: z.array(z.string().trim().length(2).toUpperCase()).default([]),
+  assetTypes: z.array(z.string().trim().min(1).max(60)).default([]),
+  appetiteNotes: z.string().trim().max(2_000).nullable().default(null),
+  brokerFriendly: z.boolean().default(false),
+  feeSplitKind: z.enum(feeSplitKinds).default("none"),
+  feeSplitValue: z.number().finite().nonnegative().default(0),
+  feeAgreementRef: z.string().trim().max(300).nullable().default(null),
+  verifiedAt: z.iso.datetime({ offset: true }).nullable().default(null),
+  verifiedBy: z.string().trim().max(120).nullable().default(null),
+  active: z.boolean().default(true),
+};
+
+type LenderRuleFields = { minLoanCents: number | null; maxLoanCents: number | null; feeSplitKind: (typeof feeSplitKinds)[number]; feeSplitValue: number; feeAgreementRef: string | null };
+
+/** The cross-field rules every lender write obeys: loan range order, percent cap, a split needs its agreement. */
+function lenderRules(l: LenderRuleFields, ctx: z.RefinementCtx): void {
+  if (l.minLoanCents !== null && l.maxLoanCents !== null && l.minLoanCents > l.maxLoanCents) ctx.addIssue({ code: "custom", path: ["maxLoanCents"], message: "Maximum loan is below the minimum" });
+  if ((l.feeSplitKind === "percent_of_loan" || l.feeSplitKind === "percent_of_lender_fee") && l.feeSplitValue > 100) ctx.addIssue({ code: "custom", path: ["feeSplitValue"], message: "Percent splits cannot exceed 100" });
+  if (l.feeSplitKind !== "none" && !l.feeAgreementRef) ctx.addIssue({ code: "custom", path: ["feeAgreementRef"], message: "A fee split needs the signed fee / correspondent agreement on file" });
+}
+
+/** A new lender: at least one deal program. */
+export const lenderInputSchema = z.object(lenderFields).superRefine(lenderRules);
+
+/**
+ * An edit of an existing lender's lending profile: the same fields and rules,
+ * except that the program list may be empty. Some directory lenders were
+ * loaded with no deal program; their category, evidence or fee split must
+ * still be editable. A lender with no program matches no deal and gets no box
+ * approved, as before.
+ */
+export const lenderProfileEditSchema = z.object({ ...lenderFields, programs: z.array(z.enum(dealPrograms)).default([]) }).superRefine(lenderRules);
+
+/** The lending-profile edit (lenderProfileEditSchema). */
+export function parseLenderProfileEdit(input: unknown): NewLender {
+  return lenderProfileEditSchema.parse(input) as NewLender;
+}
 
 /**
  * A new panel lender (appetite, split, verification). Contacts and contact

@@ -4,7 +4,7 @@ How staff prepare a deal for a lender, ask a broker to approve it, and send it; 
 
 ## The one path
 
-Every lender submission goes through **Deal → Lender submission → Preview → Request broker approval**. There is no other send: the deal page and the matching desk (`/lenders/deals/[id]`) both post to the same request, and `sendPackageToLender` refuses any send that does not carry a prepared submission (readiness, the locked summary and the exact email). A broker approves every submission with a fresh authenticator code before a share link exists.
+Every lender submission goes through **Deal → Lender submission → Preview → Request broker approval**. There is no other send: the deal page and Match a deal (`/lenders/match`, then `/lenders/deals/[id]`) both post to the same request, and `sendPackageToLender` refuses any send that does not carry a prepared submission (readiness, the locked summary and the exact email). A broker approves every submission with a fresh authenticator code before a share link exists.
 
 ## Prepare the submission
 

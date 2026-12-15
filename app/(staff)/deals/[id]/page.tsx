@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
-import { FEE_ENTRY_LABELS, DEAL_PROGRAM_LABELS, isSbaProgram, type Deal, type FeeEntry, type LenderPanelEntry } from "@/lib/deals/types";
+import { FEE_ENTRY_LABELS, DEAL_PROGRAM_LABELS, isSbaProgram, type Deal, type FeeEntry } from "@/lib/deals/types";
 import { FORM159_BLOCKING_FLAGS, type Form159Flag } from "@/lib/deals/form159";
 import { currentDealMlds, mldsSigners } from "@/lib/deals/mlds";
 import { BROKER_ELEMENT_LABELS, BROKER_OF_RECORD_FILE_MISSING, evaluateUsury } from "@/lib/compliance/gates";
@@ -265,9 +265,11 @@ async function StagePanel({ deal, rt, write }: { deal: Deal; rt: DealDeskRuntime
 }
 
 async function OutreachPanel({ deal, rt, write }: { deal: Deal; rt: DealDeskRuntime; write: boolean }) {
-  const [lenders, outreach, packages, links] = await Promise.all([rt.store.listLenders(), rt.store.listOutreach(deal.id), rt.store.listPackages(deal.id), rt.store.listShareLinks(deal.id)]);
+  // Only names are shown here, so the slim reader (not the whole ~42-column panel).
+  const [lenders, outreach, packages, links] = await Promise.all([rt.store.listLenderOptions(), rt.store.listOutreach(deal.id), rt.store.listPackages(deal.id), rt.store.listShareLinks(deal.id)]);
   const now = rt.now();
-  const lenderName = (id: string) => lenders.find((l: LenderPanelEntry) => l.id === id)?.name ?? "Lender";
+  const names = new Map(lenders.map((l) => [l.id, l.name]));
+  const lenderName = (id: string) => names.get(id) ?? "Lender";
   return (
     <Section description="Submissions are requested from the lender submission above; each waits for broker approval before any link exists." title="Lender outreach">
       <p className="mb-4 flex flex-wrap gap-x-4 gap-y-2 text-sm">

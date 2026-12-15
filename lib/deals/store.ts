@@ -28,6 +28,7 @@ import type {
   FeeEntry,
   Form159Record,
   Invoice,
+  LenderOption,
   LenderOutreach,
   LenderPanelEntry,
   LoanBrokerOfRecord,
@@ -114,10 +115,24 @@ export interface DealDeskStore {
   publishStageTemplate(t: StageTemplate, digest: string): Promise<void>;
 
   // Lender panel
+  /** Every lender, whole rows with the derived recipient. Pages that only name lenders use listLenderOptions. */
   listLenders(opts?: { activeOnly?: boolean }): Promise<LenderPanelEntry[]>;
+  /** Every lender's id, name, programs, loan types and active flag, by name then id: for pickers, name maps and filters. */
+  listLenderOptions(opts?: { activeOnly?: boolean }): Promise<LenderOption[]>;
   getLender(id: string): Promise<LenderPanelEntry | null>;
+  /**
+   * The one lender with exactly this name, or null when there is none or when
+   * several share it: the caller cannot tell which firm is meant, so it must not
+   * pick one (a modification notice then falls back to "send manually").
+   */
+  getLenderByName(name: string): Promise<LenderPanelEntry | null>;
   insertLender(input: NewLender, actor: string, now: Date): Promise<LenderPanelEntry>;
-  updateLender(id: string, patch: Partial<NewLender>, actor: string, now: Date): Promise<LenderPanelEntry>;
+  /**
+   * With `expectedUpdatedAt`, writes only while the row's updatedAt is still that
+   * value (ConcurrentUpdateError otherwise): the lending-profile form's guard, since
+   * lender_panel has no version column for those fields.
+   */
+  updateLender(id: string, patch: Partial<NewLender>, actor: string, now: Date, opts?: { expectedUpdatedAt?: string }): Promise<LenderPanelEntry>;
 
   // Lender contact info (lender_panel columns; bumps contact_info_version)
   updateLenderContactInfo(id: string, expectedVersion: number, patch: Partial<LenderContactInfo>, actor: string, now: Date): Promise<LenderPanelEntry>;
@@ -342,9 +357,21 @@ export class MemoryDealDeskStore implements DealDeskStore {
       .map((l) => this.withContacts(l));
   }
 
+  async listLenderOptions(opts: { activeOnly?: boolean } = {}): Promise<LenderOption[]> {
+    return [...this.lenders.values()]
+      .filter((l) => !opts.activeOnly || l.active)
+      .sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map((l) => clone({ id: l.id, name: l.name, programs: l.programs, loanTypes: l.loanTypes, active: l.active }));
+  }
+
   async getLender(id: string): Promise<LenderPanelEntry | null> {
     const l = this.lenders.get(id);
     return l ? this.withContacts(l) : null;
+  }
+
+  async getLenderByName(name: string): Promise<LenderPanelEntry | null> {
+    const matches = [...this.lenders.values()].filter((x) => x.name === name);
+    return matches.length === 1 ? this.withContacts(matches[0]!) : null;
   }
 
   async insertLender(input: NewLender, actor: string, now: Date): Promise<LenderPanelEntry> {
@@ -355,7 +382,8 @@ export class MemoryDealDeskStore implements DealDeskStore {
     return this.withContacts(row);
   }
 
-  async updateLender(id: string, patch: Partial<NewLender>, actor: string, now: Date): Promise<LenderPanelEntry> {
+  async updateLender(id: string, patch: Partial<NewLender>, actor: string, now: Date, opts: { expectedUpdatedAt?: string } = {}): Promise<LenderPanelEntry> {
+    if (opts.expectedUpdatedAt !== undefined && this.lenders.get(id)?.updatedAt !== opts.expectedUpdatedAt) throw new ConcurrentUpdateError("Lender");
     const next = lenderWritable(patch);
     if (next.loanTypes) next.loanTypes = sortLoanTypes(next.loanTypes);
     return this.withContacts(this.patchRow("lender_panel", this.lenders, id, { ...next, updatedBy: actor } as Partial<LenderRow>, actor, now));

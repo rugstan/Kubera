@@ -173,7 +173,8 @@ async function lenderNotice(deps: ModificationDeps, m: ModificationRecord, actor
     return { modification, notice: peeked.status, ...(peeked.status === "rejected" && peeked.reason ? { reason: peeked.reason } : {}) };
   }
 
-  const contact = (await deps.store.listLenders()).find((l) => l.name === loan.lender.name)?.contactEmail ?? null;
+  // The loan file records the lender by name only (no panel id), so look that one lender up.
+  const contact = (await deps.store.getLenderByName(loan.lender.name))?.contactEmail ?? null;
   if (deps.mailer && contact && !peeked.executedAt) {
     // Claim the approval right before the send.
     const claimed = await ask(() => deps.gate.request(action));

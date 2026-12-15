@@ -170,6 +170,18 @@ describe("lender notice on the real approval queue", () => {
     expect(mail.sent).toHaveLength(1);
   });
 
+  it("does not guess between two lenders with the loan file's lender name: the approved notice is left for staff to send", async () => {
+    const { store, gate, service, now, deal, lenderOnly, m: mail } = await queued();
+    await store.insertLender(lenderInput({ name: "Fidelis Private Fund", submissionEmail: "deals@another-fidelis.example", programs: ["PRIVATE_BRIDGE"] }), "a", now());
+    const m = await submitModification({ store, gate, now, mailer: mail }, { dealId: deal.id, facts: lenderOnly, actor: "broker:ana" });
+    const approval = (await service.getByKey(lenderNoticeKey(m.id)))!;
+    await service.approve(approval.id, broker);
+    const r = await retryLenderNotice({ store, gate, now, mailer: mail }, m.id, "a");
+    expect(r).toMatchObject({ notice: "approved_send_manually", why: "no_contact" });
+    expect(mail.sent).toEqual([]);
+    expect((await service.get(approval.id))!.executedAt).toBeNull();
+  });
+
   it("reports a rejected notice", async () => {
     const { store, gate, service, now, deal, lenderOnly } = await queued();
     const m = await submitModification({ store, gate, now }, { dealId: deal.id, facts: lenderOnly, actor: "broker:ana" });

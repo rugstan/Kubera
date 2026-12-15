@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { gotoHydrated } from "./helpers";
 
-// Lender matching (WS-M). The e2e server has no staff session and no database,
+// Lenders (WS-M and the lender list). The e2e server has no staff session and no database,
 // so every lenders page sends the visitor to sign-in (keeping the requested
 // path), renders no records or submission forms, and the PDF preview answers 401.
 const DEAL = "00000000-0000-4000-8000-000000000001";
-const PAGES = ["/lenders", "/lenders/boxes/new", `/lenders/boxes/${DEAL}`, `/lenders/deals/${DEAL}`];
+const LENDER = "20000000-0000-4000-8000-000000000001";
+const PAGES = ["/lenders", "/lenders/review", "/lenders/match", `/lenders/${LENDER}`, "/lenders/boxes/new", `/lenders/boxes/${DEAL}`, `/lenders/deals/${DEAL}`];
 
 test.describe("lenders desk without a staff session", () => {
   for (const path of PAGES) {
