@@ -184,11 +184,33 @@ export type EnrollState =
   | { status: "enrolling"; factorId: string; secret: string; uri: string; qrCode?: string }
   | { status: "error"; message: string };
 
+/**
+ * A new authenticator may only be bound by a session that proved the mailbox
+ * (the emailed code or link, which marks the session). Otherwise a password
+ * alone would be enough to attach an attacker's authenticator to any account
+ * without one: a new hire, or someone whose lost factor was just removed.
+ */
+const SETUP_NEEDS_EMAIL = "To set up an authenticator, first confirm your email: use “Set up or reset your password” on the sign-in page.";
+
+async function auditEnrollRefused(auth: Extract<Awaited<ReturnType<typeof sessionForMutation>>, { ok: true }>): Promise<void> {
+  await auditQuietly(auth.services.audit, {
+    actorId: auth.session.user.id,
+    actorLabel: auth.profile?.fullName || auth.session.user.email,
+    action: "auth.access_denied",
+    detail: { reason: "authenticator_setup_without_email_code" },
+    ...(await requestFingerprint()),
+  });
+}
+
 export async function startEnrollmentAction(): Promise<EnrollState> {
   const auth = await sessionForMutation();
   if (!auth.ok) return { status: "error", message: "Your sign-in expired. Sign in again to set up your authenticator." };
   const existing = await auth.services.provider.listTotpFactors(auth.stored);
   if (existing.some((f) => f.status === "verified")) return { status: "error", message: "An authenticator is already set up. Enter its code instead." };
+  if (!auth.stored.passwordSetup) {
+    await auditEnrollRefused(auth);
+    return { status: "error", message: SETUP_NEEDS_EMAIL };
+  }
   try {
     const e = await auth.services.provider.enrollTotp(auth.stored, "Corin Commercial");
     return { status: "enrolling", factorId: e.factorId, secret: e.secret, uri: e.uri, qrCode: e.qrCode };
@@ -215,6 +237,10 @@ export async function verifyMfaAction(_prev: MfaState, formData: FormData): Prom
   const factors = await auth.services.provider.listTotpFactors(auth.stored);
   const factor = factors.find((f) => f.id === factorId.data);
   if (!factor) return { error: "That authenticator is not set up on your account. Start setup again." };
+  if (factor.status !== "verified" && !auth.stored.passwordSetup) {
+    await auditEnrollRefused(auth);
+    return { error: SETUP_NEEDS_EMAIL };
+  }
 
   let upgraded;
   try {

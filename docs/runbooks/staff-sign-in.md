@@ -5,7 +5,9 @@ Use this when a staff member cannot sign in, is signing in for the first time, h
 ## How staff sign in
 
 1. `/login`: **Username or email** and **Password**, then **Sign in**.
-2. `/mfa`: the 6-digit code from the authenticator app. It is required on every sign-in, and no staff page or data loads before it. The first sign-in sets the app up.
+2. `/mfa`: the 6-digit code from the authenticator app. It is required on every sign-in, and no staff page or data loads before it.
+
+A password alone never sets up an authenticator. If the account has none (a new account, or one whose authenticator an administrator removed), `/mfa` sends the person to **Set up or reset your password**: the emailed code proves the mailbox, and only that session may set up an authenticator.
 
 A wrong password, an unknown username or email and an account with no password all get the same answer: "That username or password is not right." Attempts are limited to 10 per address and 5 per username or email in 15 minutes (a username and its email share the count). Borrowers and partners who try `/login` are signed out again and sent to the portal, which they open with their secure link.
 
@@ -14,7 +16,7 @@ A wrong password, an unknown username or email and an account with no password a
 On `/login`, choose **Set up or reset your password** (`/login/reset`):
 
 1. Enter the work email. If it has an account, a 6-digit code and a link arrive by email (the code works for 10 minutes).
-2. Enter the code (or open the link on the same device), then the authenticator code.
+2. Enter the code (or open the link on the same device), then the authenticator code. A new account, or one whose authenticator was removed, sets up the authenticator app at this step.
 3. The person lands on **Settings → Sign-in and security** with the password form open. Until they save a password, that session opens no other staff page.
 4. From then on they sign in with their username or email and the new password.
 
@@ -26,7 +28,15 @@ Every staff member can open it.
 
 - **Username** (optional; the email always works too): 3 to 32 characters, lower-case letters, numbers, dots, dashes or underscores, starting with a letter or number. Unique, and stored in lower case, so sign-in ignores case. Saved by the server with the service role; staff cannot change anyone else's.
 - **Password**: changing it needs a code from the authenticator app on the same form. The server enforces the policy (`lib/auth/password-policy.ts`): 12 to 72 bytes (accented letters and emoji count as two to four), not a common password, not one character repeated, and not containing the username or the part of the email before the @. Saving a new password signs the person out on their other devices.
-- **Authenticator app**: shows that it is set up. If someone loses it, an administrator removes that user's TOTP factor in Supabase Studio (Authentication, the user, MFA factors; **VERIFY** the menu in the self-hosted Studio). At the next sign-in, `/mfa` asks them to set up a new one.
+- **Authenticator app**: shows that it is set up.
+
+## Lost authenticator
+
+1. An administrator removes that user's TOTP factor in Supabase Studio (Authentication, the user, MFA factors; **VERIFY** the menu in the self-hosted Studio).
+2. In the same place, the administrator sets the user's password to a long random value nobody keeps. A password someone else may know then stops working, and the identity provider's own API cannot be used with it to attach another authenticator while the account has none.
+3. The person uses **Set up or reset your password** (emailed code), sets up the new authenticator on `/mfa`, then chooses a new password.
+
+Create new staff accounts the same way: without a password, or with a long random one, so the first sign-in goes through the emailed code.
 
 ## What is recorded
 

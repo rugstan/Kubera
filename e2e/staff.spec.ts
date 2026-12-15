@@ -400,20 +400,39 @@ test("extraction review requires sign-in", async ({ page }) => {
   await expect(page).toHaveURL(/\/login\?next=%2Fdocuments%2Fextractions/);
 });
 
-test("an analyst enrolls TOTP on first sign-in and can view but not approve", async ({ page }) => {
+test("a password alone cannot set up an authenticator: the analyst confirms their email first, then sets one up and a password, and can view but not approve", async ({
+  page,
+}) => {
+  // The demo analyst has a password and no authenticator, like a new hire or
+  // someone whose lost authenticator an administrator removed.
   await signInWithPassword(page, "analyst@corin.test", "/approvals");
+  const refused = page.getByText("Your account has no authenticator app set up");
+  const wrongPassword = page.getByRole("alert").filter({ hasText: "That username or password is not right." });
+  await expect(refused.or(wrongPassword).or(page.getByRole("button", { name: "Verify" }))).toBeVisible();
+  test.skip((await refused.count()) === 0, "Analyst already set up on a reused server");
+  await expect(page).toHaveURL(`${base}/login/reset?reason=authenticator`);
+  // The staff area stays closed: the session is not two-step verified.
+  await page.goto(`${base}/approvals`);
+  await expect(page).not.toHaveURL(`${base}/approvals`);
+
+  await enterResetCode(page, "analyst@corin.test");
   await expect(page).toHaveURL(/\/mfa\?next=/);
   const setup = page.getByRole("button", { name: "Set up authenticator" });
-  await expect(page.getByRole("button", { name: /Set up authenticator|Verify/ })).toBeVisible();
-  test.skip((await setup.count()) === 0, "Analyst already enrolled on a reused server");
   await setup.click();
   const secret = (await page.getByTestId("totp-secret").textContent())?.trim() ?? "";
   expect(secret).toMatch(/^[A-Z2-7]{32}$/);
-  await page.getByLabel("Code from your app").fill("000000");
+  await page.getByLabel("Code from your app").fill("000000" === totp(secret) ? "111111" : "000000");
   await page.getByRole("button", { name: "Verify" }).click();
   await expect(page.getByText("That code did not match.")).toBeVisible();
   await page.getByLabel("Code from your app").fill(totp(secret));
   await page.getByRole("button", { name: "Verify" }).click();
+  await expect(page).toHaveURL(`${base}/settings/security?setup=1#password`);
+  await page.getByLabel("New password").fill(`amber orchard lantern ${Date.now().toString(36)}`);
+  await page.getByLabel("Authenticator code").fill(totp(secret));
+  await page.getByRole("button", { name: "Save password" }).click();
+  await expect(page).toHaveURL(`${base}/settings/security?saved=password`);
+
+  await page.goto(`${base}/approvals`);
   await expect(page).toHaveURL(`${base}/approvals`);
   const approve = page.getByRole("button", { name: /^Approve/ }).first();
   await expect(approve).toBeDisabled();

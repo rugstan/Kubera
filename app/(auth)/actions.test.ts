@@ -40,6 +40,7 @@ const { setAuthServices, sessionSigningKey } = await import("@/lib/auth/server")
 const { SESSION_COOKIE, LOGIN_COOKIE, decodeSession } = await import("@/lib/auth/session");
 const { emailKey, PORTAL_USE_LINK } = await import("@/lib/auth/flows");
 const { setRateLimiter, MemoryRateLimiter } = await import("@/lib/ratelimit");
+const { totp } = await import("@/lib/auth/totp");
 type AuthServicesT = import("@/lib/auth/server").AuthServices;
 type Role = import("@/lib/auth/types").Role;
 
@@ -52,8 +53,8 @@ let audit: InstanceType<typeof MemoryAuditSink>;
 let services: AuthServicesT;
 let logged: string[];
 
-function addPerson(email: string, roles: Role[], opts: { username?: string; password?: string | null } = {}) {
-  const u = provider.addUser({ email, totpSecret: SECRET, password: opts.password === null ? undefined : (opts.password ?? PASSWORD) });
+function addPerson(email: string, roles: Role[], opts: { username?: string; password?: string | null; totp?: boolean } = {}) {
+  const u = provider.addUser({ email, totpSecret: opts.totp === false ? undefined : SECRET, password: opts.password === null ? undefined : (opts.password ?? PASSWORD) });
   directory.set(
     { id: u.id, email, fullName: email.split("@")[0]!, title: null, active: true, dreLicenseNumber: null, dreLicenseType: null, dreLicenseExpiresOn: null, dreLicenseVerifiedAt: null },
     roles,
@@ -241,5 +242,49 @@ describe("the reset path (emailed code)", () => {
       `/mfa?next=${encodeURIComponent("/settings/security?setup=1#password")}`,
     );
     expect(stored()?.passwordSetup).toBe(true);
+  });
+});
+
+describe("setting up an authenticator", () => {
+  // An account with a password and no verified factor: a new hire created with
+  // a password, or someone whose lost factor an administrator removed.
+  beforeEach(() => {
+    addPerson("nofactor@corin.test", ["broker"], { totp: false });
+  });
+
+  it("a password alone cannot start authenticator setup", async () => {
+    expect(await redirectOf(signIn("nofactor@corin.test", PASSWORD))).toBe("/mfa?next=%2Fpipeline");
+    const enroll = await actions.startEnrollmentAction();
+    expect(enroll).toEqual({ status: "error", message: expect.stringContaining("Set up or reset your password") });
+    expect(await provider.listTotpFactors(stored()!)).toEqual([]);
+  });
+
+  it("a password alone cannot verify a factor enrolled some other way", async () => {
+    await redirectOf(signIn("nofactor@corin.test", PASSWORD));
+    // As if the access token had been taken from the cookie and used against the identity provider directly.
+    const e = await provider.enrollTotp(stored()!, "Elsewhere");
+    const answer = await actions.verifyMfaAction({}, form({ factorId: e.factorId, code: totp(e.secret, Date.now()), next: "/pipeline" }));
+    expect(answer).toEqual({ error: expect.stringContaining("Set up or reset your password") });
+    expect(stored()?.accessToken).toBeTruthy();
+    expect((await provider.getSession(stored()!))?.aal).toBe("aal1");
+    expect(audit.events.some((ev) => ev.action === "auth.mfa_enrolled")).toBe(false);
+  });
+
+  it("the emailed code (proof of the mailbox) can set one up", async () => {
+    await redirectOf(actions.sendResetCodeAction(form({ email: "nofactor@corin.test" })));
+    await redirectOf(actions.verifyCodeAction(form({ code: provider.lastEmailFor("nofactor@corin.test")!.code })));
+    const enroll = await actions.startEnrollmentAction();
+    if (enroll.status !== "enrolling") throw new Error(`expected enrollment, got ${JSON.stringify(enroll)}`);
+    expect(await redirectOf(actions.verifyMfaAction({}, form({ factorId: enroll.factorId, code: totp(enroll.secret, Date.now()), next: "/settings/security?setup=1#password" })))).toBe(
+      "/settings/security?setup=1#password",
+    );
+    expect(stored()?.passwordSetup).toBe(true);
+    expect(audit.events.some((ev) => ev.action === "auth.mfa_enrolled")).toBe(true);
+  });
+
+  it("a password still opens the challenge for an authenticator that is already set up", async () => {
+    await redirectOf(signIn("pat@corin.test", PASSWORD));
+    const [factor] = await provider.listTotpFactors(stored()!);
+    expect(await redirectOf(actions.verifyMfaAction({}, form({ factorId: factor!.id, code: totp(SECRET, Date.now()), next: "/pipeline" })))).toBe("/pipeline");
   });
 });

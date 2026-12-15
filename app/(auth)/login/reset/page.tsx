@@ -36,10 +36,17 @@ export default function ResetPage({ searchParams }: { searchParams: SearchParams
 async function ResetForm({ searchParams }: { searchParams: SearchParams }) {
   const sp = await searchParams;
   const error = typeof sp.error === "string" ? sp.error : undefined;
+  const reason = typeof sp.reason === "string" ? sp.reason : undefined;
   const configured = authServices() !== null;
 
   return (
     <>
+      {reason === "authenticator" ? (
+        <Notice tone="info">
+          Your account has no authenticator app set up (new accounts, and accounts whose authenticator was reset). To set one up, first confirm your email
+          with a code below. Then you set up the authenticator and choose a password.
+        </Notice>
+      ) : null}
       {!configured ? <Notice tone="error">This is not available right now. Email deals@corincommercial.com if you need access.</Notice> : null}
       {error && ERRORS[error] ? <Notice tone="error">{ERRORS[error]}</Notice> : null}
       <form action={sendResetCodeAction} className="mt-5 grid gap-4">
