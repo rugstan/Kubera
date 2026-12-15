@@ -1,0 +1,245 @@
+// The sign-in server actions against the fake provider and an in-memory
+// directory, audit sink and rate limiter: one generic answer for every kind of
+// failed password sign-in, the rate limits, borrowers sent to the portal,
+// username sign-in (and a database without the username column), the reset
+// path's password-setup session, and no password in an audit row or log line.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+
+const jar = new Map<string, string>();
+vi.mock("next/headers", () => ({
+  cookies: async () => ({
+    get: (name: string) => (jar.has(name) ? { name, value: jar.get(name)! } : undefined),
+    set: (name: string, value: string, opts: { maxAge: number }) => {
+      if (opts.maxAge === 0) jar.delete(name);
+      else jar.set(name, value);
+    },
+  }),
+  headers: async () => new Headers({ "x-forwarded-for": "203.0.113.9", "user-agent": "vitest" }),
+}));
+vi.mock("next/server", () => ({ connection: async () => undefined }));
+
+class RedirectError extends Error {
+  constructor(readonly to: string) {
+    super(`NEXT_REDIRECT ${to}`);
+  }
+}
+vi.mock("next/navigation", () => ({
+  redirect: (to: string) => {
+    throw new RedirectError(to);
+  },
+}));
+
+const actions = await import("./actions");
+const { MemoryAuditSink } = await import("@/lib/auth/audit");
+const { MemoryDirectory, resetUsernameWarning } = await import("@/lib/auth/directory");
+const { FakeAuthProvider } = await import("@/lib/auth/fake-provider");
+const { AuthError } = await import("@/lib/auth/provider");
+const { setAuthServices, sessionSigningKey } = await import("@/lib/auth/server");
+const { SESSION_COOKIE, LOGIN_COOKIE, decodeSession } = await import("@/lib/auth/session");
+const { emailKey, PORTAL_USE_LINK } = await import("@/lib/auth/flows");
+const { setRateLimiter, MemoryRateLimiter } = await import("@/lib/ratelimit");
+type AuthServicesT = import("@/lib/auth/server").AuthServices;
+type Role = import("@/lib/auth/types").Role;
+
+const PASSWORD = "copper kettle harbor 42";
+const SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+
+let provider: InstanceType<typeof FakeAuthProvider>;
+let directory: InstanceType<typeof MemoryDirectory>;
+let audit: InstanceType<typeof MemoryAuditSink>;
+let services: AuthServicesT;
+let logged: string[];
+
+function addPerson(email: string, roles: Role[], opts: { username?: string; password?: string | null } = {}) {
+  const u = provider.addUser({ email, totpSecret: SECRET, password: opts.password === null ? undefined : (opts.password ?? PASSWORD) });
+  directory.set(
+    { id: u.id, email, fullName: email.split("@")[0]!, title: null, active: true, dreLicenseNumber: null, dreLicenseType: null, dreLicenseExpiresOn: null, dreLicenseVerifiedAt: null },
+    roles,
+    opts.username,
+  );
+  return u;
+}
+
+function useServices(dir: InstanceType<typeof MemoryDirectory>) {
+  directory = dir;
+  services = { mode: "fake", provider, directory, audit, userClient: () => null };
+  setAuthServices(services);
+}
+
+const form = (fields: Record<string, string>) => {
+  const f = new FormData();
+  for (const [k, v] of Object.entries(fields)) f.set(k, v);
+  return f;
+};
+
+async function redirectOf(p: Promise<unknown>): Promise<string> {
+  try {
+    await p;
+  } catch (err) {
+    if (err instanceof RedirectError) return err.to;
+    throw err;
+  }
+  throw new Error("expected a redirect");
+}
+
+const signIn = (identifier: string, password: string, next = "") => actions.signInWithPasswordAction({}, form({ identifier, password, next }));
+const stored = () => decodeSession(jar.get(SESSION_COOKIE), sessionSigningKey());
+const failures = () => audit.events.filter((e) => e.action === "auth.sign_in_failed");
+
+beforeEach(() => {
+  jar.clear();
+  provider = new FakeAuthProvider();
+  audit = new MemoryAuditSink();
+  useServices(new MemoryDirectory());
+  setRateLimiter(new MemoryRateLimiter());
+  resetUsernameWarning();
+  addPerson("pat@corin.test", ["broker"], { username: "pat.lee" });
+  addPerson("borrower@corin.test", ["borrower"]);
+  addPerson("new@corin.test", ["analyst"], { password: null });
+  logged = [];
+  for (const level of ["log", "info", "warn", "error"] as const) {
+    vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(" "));
+    });
+  }
+});
+
+afterEach(() => {
+  // Whatever happened in the test, the password never reached a log line or an audit row.
+  expect(logged.join("\n")).not.toContain(PASSWORD);
+  expect(JSON.stringify(audit.events)).not.toContain(PASSWORD);
+  expect(JSON.stringify(audit.events)).not.toContain("wrong horse battery");
+  vi.restoreAllMocks();
+  setAuthServices(undefined);
+  setRateLimiter(undefined);
+});
+
+describe("signInWithPasswordAction", () => {
+  it("signs staff in with email and password, then sends them to the authenticator step", async () => {
+    expect(await redirectOf(signIn("pat@corin.test", PASSWORD))).toBe("/mfa?next=%2Fpipeline");
+    expect(stored()).toMatchObject({ accessToken: expect.any(String) });
+    expect(stored()?.passwordSetup).toBeUndefined();
+    expect(audit.events.find((e) => e.action === "auth.sign_in")?.detail).toMatchObject({ aal: "aal1", method: "password" });
+  });
+
+  it("accepts the username instead of the email, in any case and with spaces around it", async () => {
+    expect(await redirectOf(signIn("  Pat.Lee ", PASSWORD))).toBe("/mfa?next=%2Fpipeline");
+    expect(stored()).not.toBeNull();
+  });
+
+  it("keeps a safe next page and drops an unsafe one", async () => {
+    expect(await redirectOf(signIn("pat@corin.test", PASSWORD, "/deals/42"))).toBe("/mfa?next=%2Fdeals%2F42");
+    jar.clear();
+    expect(await redirectOf(signIn("pat@corin.test", PASSWORD, "https://evil.example/"))).toBe("/mfa?next=%2Fpipeline");
+  });
+
+  it("gives the same answer for a wrong password, an unknown username, an unknown email and an account with no password", async () => {
+    const answers = [
+      await signIn("pat@corin.test", "wrong horse battery"),
+      await signIn("pat.lee", "wrong horse battery"),
+      await signIn("nobody.here", PASSWORD),
+      await signIn("nobody@corin.test", PASSWORD),
+      await signIn("new@corin.test", PASSWORD),
+    ];
+    expect(answers.map((a) => a.error)).toEqual(["invalid", "invalid", "invalid", "invalid", "invalid"]);
+    expect(answers.map((a) => a.identifier)).toEqual(["pat@corin.test", "pat.lee", "nobody.here", "nobody@corin.test", "new@corin.test"]);
+    for (const a of answers) expect(Object.keys(a).sort()).toEqual(["error", "identifier"]);
+    expect(jar.has(SESSION_COOKIE)).toBe(false);
+  });
+
+  it("refuses empty fields and absurdly long passwords without calling the provider", async () => {
+    const spy = vi.spyOn(provider, "signInWithPassword");
+    expect((await signIn("", PASSWORD)).error).toBe("invalid");
+    expect((await signIn("pat@corin.test", "")).error).toBe("invalid");
+    expect((await signIn("pat@corin.test", "x".repeat(1025))).error).toBe("invalid");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("audits failures with a hash of the identifier only", async () => {
+    await signIn("pat@corin.test", "wrong horse battery");
+    const [row] = failures();
+    expect(row).toMatchObject({ actorId: null, actorLabel: "Password sign-in", detail: { method: "password", reason: "invalid_credentials", identifier: emailKey("pat@corin.test") } });
+    expect(JSON.stringify(row)).not.toContain("pat@corin.test");
+    expect(row?.ipHash).toEqual(expect.any(String));
+  });
+
+  it("limits attempts per identifier: the sixth try in 15 minutes is refused even with the right password", async () => {
+    for (let i = 0; i < 5; i++) expect((await signIn("pat@corin.test", "wrong horse battery")).error).toBe("invalid");
+    expect((await signIn("pat@corin.test", PASSWORD)).error).toBe("rate_limited");
+    expect(jar.has(SESSION_COOKIE)).toBe(false);
+  });
+
+  it("counts attempts by username against the account's email too", async () => {
+    for (let i = 0; i < 5; i++) await signIn("pat@corin.test", "wrong horse battery");
+    expect((await signIn("pat.lee", PASSWORD)).error).toBe("rate_limited");
+  });
+
+  it("limits attempts per address: the eleventh try in 15 minutes is refused", async () => {
+    for (let i = 0; i < 10; i++) expect((await signIn(`guess${i}@corin.test`, "wrong horse battery")).error).toBe("invalid");
+    expect((await signIn("pat@corin.test", PASSWORD)).error).toBe("rate_limited");
+  });
+
+  it("maps a provider rate limit and an outage to their own messages", async () => {
+    vi.spyOn(provider, "signInWithPassword").mockRejectedValueOnce(new AuthError("rate_limited", "Too many requests"));
+    expect((await signIn("pat@corin.test", PASSWORD)).error).toBe("rate_limited");
+    vi.spyOn(provider, "signInWithPassword").mockRejectedValueOnce(new AuthError("unavailable", "down"));
+    expect((await signIn("pat@corin.test", PASSWORD)).error).toBe("unavailable");
+    expect(failures().map((e) => e.detail?.reason)).toEqual(["rate_limited", "unavailable"]);
+  });
+
+  it("answers unavailable when the username lookup fails", async () => {
+    vi.spyOn(directory, "emailForLogin").mockRejectedValueOnce(new Error("db down"));
+    expect((await signIn("pat.lee", PASSWORD)).error).toBe("unavailable");
+  });
+
+  it("signs a borrower straight out again and sends them to the portal", async () => {
+    expect(await redirectOf(signIn("borrower@corin.test", PASSWORD))).toBe(PORTAL_USE_LINK);
+    expect(jar.has(SESSION_COOKIE)).toBe(false);
+    expect(audit.events.find((e) => e.action === "auth.access_denied")?.detail).toMatchObject({ reason: "not_staff" });
+  });
+
+  it("before the username migration: usernames are not found, email and password still work", async () => {
+    useServices(new MemoryDirectory({ usernames: false }));
+    addPerson("pat@corin.test", ["broker"], { username: "pat.lee" });
+    expect((await signIn("pat.lee", PASSWORD)).error).toBe("invalid");
+    expect(await redirectOf(signIn("pat@corin.test", PASSWORD))).toBe("/mfa?next=%2Fpipeline");
+  });
+
+  it("is unavailable when sign-in is not configured", async () => {
+    setAuthServices(null);
+    expect((await signIn("pat@corin.test", PASSWORD)).error).toBe("unavailable");
+  });
+});
+
+describe("the reset path (emailed code)", () => {
+  it("sends a code, then marks the session so it only opens the password form", async () => {
+    expect(await redirectOf(actions.sendResetCodeAction(form({ email: "New@corin.test" })))).toBe("/login/verify");
+    expect(jar.has(LOGIN_COOKIE)).toBe(true);
+    const code = provider.lastEmailFor("new@corin.test")!.code;
+    expect(await redirectOf(actions.verifyCodeAction(form({ code })))).toBe(`/mfa?next=${encodeURIComponent("/settings/security?setup=1#password")}`);
+    expect(stored()?.passwordSetup).toBe(true);
+    expect(audit.events.find((e) => e.action === "auth.sign_in")?.detail).toMatchObject({ method: "email_code" });
+  });
+
+  it("answers unknown emails exactly like known ones", async () => {
+    expect(await redirectOf(actions.sendResetCodeAction(form({ email: "nobody@corin.test" })))).toBe("/login/verify");
+    expect(provider.lastEmailFor("nobody@corin.test")).toBeUndefined();
+  });
+
+  it("sends errors back to the reset page", async () => {
+    expect(await redirectOf(actions.sendResetCodeAction(form({ email: "not an email" })))).toBe("/login/reset?error=email");
+    expect(await redirectOf(actions.verifyCodeAction(form({ code: "123456" })))).toBe("/login/reset?error=expired");
+    expect(await redirectOf(actions.confirmLinkAction(form({ token_hash: "short" })))).toBe("/login/reset?error=link");
+  });
+
+  it("a magic link also leads to the password form", async () => {
+    await provider.sendEmailOtp("new@corin.test", { redirectTo: "https://corincommercial.com/auth/confirm" });
+    const tokenHash = new URL(provider.lastEmailFor("new@corin.test")!.magicLink).searchParams.get("token_hash")!;
+    expect(await redirectOf(actions.confirmLinkAction(form({ token_hash: tokenHash, next: "/deals/1" })))).toBe(
+      `/mfa?next=${encodeURIComponent("/settings/security?setup=1#password")}`,
+    );
+    expect(stored()?.passwordSetup).toBe(true);
+  });
+});
