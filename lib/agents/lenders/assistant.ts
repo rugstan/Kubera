@@ -2,9 +2,11 @@
 // approved credit boxes suit it.
 //
 //   read    the description is masked, read by the text rules, then (when on
-//           and within the rate limit) by the AI; a valid AI value fills or
-//           overrides the rules value.
-//   refine  a follow-up is read the same way on top of the current fields.
+//           and within the rate limit) by the AI. The AI's answer wins for
+//           every field it sets; the rules fill only what it left null.
+//   refine  a follow-up is read the same way, with the current fields given
+//           to the AI. A field it leaves null keeps its current value; the
+//           rules fill it only when that is empty too (combineReads).
 //   update  the edited fields go straight to the matcher; no AI.
 //
 // Every lender decision is the deterministic matcher's (./matcher.ts) over the
@@ -15,7 +17,7 @@ import type { ModelGateway } from "@/lib/ai/gateway";
 import { formatPhone, telHref } from "@/lib/deals/lender-contacts";
 import { DEAL_PROGRAM_LABELS, type LenderPanelEntry } from "@/lib/deals/types";
 import { AI_OFF_NOTICE, DESCRIPTION_MAX_CHARS, RATE_LIMIT_NOTICE, type AssistantResult, type LenderContactView, type MatchView } from "./assistant-view";
-import { emptyIntake, INTAKE_FIELDS, mergeIntake, parseLoanDescription, sanitizeIntake, setFields, toDealProfile, type IntakeField, type IntakeProfile } from "./intake";
+import { combineReads, INTAKE_FIELDS, parseLoanDescription, sanitizeIntake, setFields, toDealProfile, type IntakeField, type IntakeProfile } from "./intake";
 import { maskLoanText, readLoanWithAi, type AiFallbackReason } from "./intake-ai";
 import { matchLenders, type MatchResult } from "./matcher";
 import type { LenderMatchStore } from "./store";
@@ -55,32 +57,24 @@ export async function runAssistant(run: AssistantRun, deps: AssistantDeps, field
   }
 
   const text = prepareText(run.mode === "read" ? run.description : run.followUp);
-  const base = run.mode === "read" ? emptyIntake() : sanitizeIntake(run.current);
+  const current = run.mode === "refine" ? sanitizeIntake(run.current) : null;
   const rules = parseLoanDescription(text);
-  let profile = mergeIntake(base, rules.profile);
-  const found = new Set<IntakeField>(rules.found);
-  let questions: string[] = [];
-  let aiUsed = false;
 
-  let reason: AiFallbackReason | null = null;
   const lenders = await lendersP;
   const ai = await readLoanWithAi(
-    { text, current: run.mode === "refine" ? base : null, lenderNames: lenders.map((l) => l.name) },
+    { text, current, lenderNames: lenders.map((l) => l.name) },
     { gateway: deps.gateway, beforeCall: deps.allowAi, ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}) },
   );
-  if (ai.ok) {
-    // On a follow-up the AI repeats the current fields. Only what it changed
-    // counts, so a repeated old value never undoes what the rules read from the follow-up.
-    const changed = { ...ai.intake.profile };
-    if (run.mode === "refine") for (const f of INTAKE_FIELDS) if (changed[f] === base[f]) (changed as Record<IntakeField, unknown>)[f] = null;
-    profile = mergeIntake(profile, changed);
-    for (const f of setFields(changed)) found.add(f);
-    questions = ai.intake.questions;
-    aiUsed = true;
-  } else reason = ai.reason;
-
+  const profile = combineReads({ current, rules: rules.profile, ai: ai.ok ? ai.intake.profile : null });
+  // What this read added or changed: every field on a first read, the changes on a follow-up.
+  const found = current ? INTAKE_FIELDS.filter((f) => profile[f] !== current[f]) : setFields(profile);
+  const reason: AiFallbackReason | null = ai.ok ? null : ai.reason;
   const notice = reason === null ? null : reason === "rate_limited" ? RATE_LIMIT_NOTICE : AI_OFF_NOTICE;
-  const result = await finish({ profile, found: INTAKE_FIELDS.filter((f) => found.has(f)), notes: rules.notes, questions, aiUsed, notice, fieldErrors }, deps, Promise.resolve(lenders));
+  const result = await finish(
+    { profile, found, notes: rules.notes, questions: ai.ok ? ai.intake.questions : [], aiUsed: ai.ok, notice, fieldErrors },
+    deps,
+    Promise.resolve(lenders),
+  );
   return { result, readText: text, aiFallback: reason };
 }
 

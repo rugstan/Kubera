@@ -135,13 +135,22 @@ export function setFields(p: IntakeProfile): IntakeField[] {
 }
 
 /**
- * Lays `over` on `base`: every field `over` sets (not null) wins, the rest keep
- * the base value. Used for AI-over-rules and for a follow-up over the current profile.
+ * How the readers combine. With an AI read, the AI's answer wins for every
+ * field it sets: it is the stronger reader, and on a follow-up it was given
+ * the current fields. The text rules fill only the fields the AI left null,
+ * and on a follow-up only when the current value is empty too, so a rules
+ * misread ("LA County" as Louisiana, "$2M in liquidity" as the loan) never
+ * replaces a value the AI kept. With no AI read, the rules' values are laid
+ * over the current ones.
  */
-export function mergeIntake(base: IntakeProfile, over: IntakeProfile): IntakeProfile {
-  const out = { ...base };
-  for (const f of INTAKE_FIELDS) if (over[f] !== null) (out as Record<IntakeField, unknown>)[f] = over[f];
-  return out;
+export function combineReads(reads: { current: IntakeProfile | null; rules: IntakeProfile; ai: IntakeProfile | null }): IntakeProfile {
+  const { current, rules, ai } = reads;
+  const out = emptyIntake() as Record<IntakeField, unknown>;
+  for (const f of INTAKE_FIELDS) {
+    const kept = current?.[f] ?? null;
+    out[f] = ai ? (ai[f] ?? kept ?? rules[f]) : (rules[f] ?? kept);
+  }
+  return out as IntakeProfile;
 }
 
 /**

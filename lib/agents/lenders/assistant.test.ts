@@ -59,14 +59,16 @@ describe("runAssistant: read", () => {
     expect(result.match?.programLabel).toBe("Private bridge");
   });
 
-  it("lets a valid AI value fill or override the rules value", async () => {
-    const { gateway } = aiGateway(AI_ANSWER);
+  it("takes the AI's answer for every field it sets, and the rules only where it says null", async () => {
+    // The rules read 1.25 DSCR and 30 days; the AI reads 1.3, adds a debt yield and leaves the close date null.
+    const { gateway } = aiGateway({ ...AI_ANSWER, dscr: 1.3, debtYieldPct: 9, targetCloseDays: null });
     const { result } = await runAssistant({ mode: "read", description: BRIEF }, deps({ gateway }));
     expect(result.aiUsed).toBe(true);
     expect(result.notice).toBeNull();
+    expect(result.profile.dscr).toBe(1.3); // the AI overrides the rules
     expect(result.profile.debtYieldPct).toBe(9); // only the AI read it
-    expect(result.found).toContain("debtYieldPct");
-    expect(result.questions).toEqual(["Is the property stabilized?"]);
+    expect(result.profile.targetCloseDays).toBe(30); // the AI said null, so the rules fill it
+    expect(result.found).toEqual(expect.arrayContaining(["dscr", "debtYieldPct", "targetCloseDays"]));
   });
 
   it("keeps the rules values where the AI output is out of range", async () => {
@@ -147,8 +149,35 @@ describe("runAssistant: refine and update", () => {
     expect(result.found).not.toContain("program"); // unchanged by the follow-up
   });
 
-  it("does not let the AI's repeat of a current value undo what the rules read from the follow-up", async () => {
-    const { gateway } = aiGateway({ ...AI_ANSWER, ltvPct: 70, propertyState: "AZ", questions: [] }); // the old values, echoed
+  describe("when the AI keeps a current value, a rules misread of the follow-up never replaces it", () => {
+    const agreed = { ...emptyIntake(), program: "PRIVATE_BRIDGE" as const, propertyState: "CA", loanAmountCents: 500_000_000 };
+    // The AI was given the current fields and echoes them back unchanged.
+    const echo = { ...Object.fromEntries(Object.keys(AI_ANSWER).map((k) => [k, null])), program: "PRIVATE_BRIDGE", propertyState: "CA", loanAmount: 5_000_000, questions: [] };
+
+    it.each([
+      ["The property is in LA County", { propertyState: "CA" }],
+      ["Borrower is a single-asset Delaware LLC", { propertyState: "CA" }],
+      ["Sponsor has $2M in liquidity", { loanAmountCents: 500_000_000 }],
+    ])("%s", async (followUp, kept) => {
+      const { gateway } = aiGateway(echo);
+      const { result } = await runAssistant({ mode: "refine", followUp, current: agreed }, deps({ gateway }));
+      expect(result.aiUsed).toBe(true);
+      expect(result.profile).toMatchObject({ ...agreed, ...kept });
+      expect(result.found).toEqual([]);
+    });
+  });
+
+  it("on a follow-up, keeps a current value the AI left null, and lets the rules fill only an empty field", async () => {
+    const { gateway } = aiGateway({ ...Object.fromEntries(Object.keys(AI_ANSWER).map((k) => [k, null])), program: "PRIVATE_BRIDGE", questions: [] });
+    const { result } = await runAssistant({ mode: "refine", followUp: "DSCR 1.4 and LTV 75%", current }, deps({ gateway }));
+    expect(result.profile.ltvPct).toBe(70); // current kept, though the rules read 75
+    expect(result.profile.dscr).toBe(1.4); // empty before, so the rules may fill it
+    expect(result.profile.loanAmountCents).toBe(420_000_000);
+    expect(result.found).toEqual(["dscr"]);
+  });
+
+  it("lets the AI change a current value on a follow-up", async () => {
+    const { gateway } = aiGateway({ ...AI_ANSWER, ltvPct: 78, propertyState: "AZ", questions: [] });
     const { result } = await runAssistant({ mode: "refine", followUp: "LTV is 78% now", current }, deps({ gateway }));
     expect(result.profile.ltvPct).toBe(78);
     expect(result.found).toContain("ltvPct");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emptyIntake, INTAKE_FIELDS, mergeIntake, parseLoanDescription, sanitizeIntake, setFields, STATE_OPTIONS, toDealProfile, type IntakeProfile } from "./intake";
+import { combineReads, emptyIntake, INTAKE_FIELDS, parseLoanDescription, sanitizeIntake, setFields, STATE_OPTIONS, toDealProfile, type IntakeProfile } from "./intake";
 
 /** Only the fields the parser set, for compact expectations. */
 const read = (text: string) => {
@@ -236,15 +236,31 @@ describe("sanitizeIntake", () => {
   });
 });
 
-describe("mergeIntake", () => {
-  const rules: IntakeProfile = { ...emptyIntake(), program: "PRIVATE_BRIDGE", loanAmountCents: $(4_000_000), ltvPct: 70, requiresNonRecourse: true };
-  it("fills and overrides with every value the overlay sets, and keeps the rest", () => {
-    const ai: IntakeProfile = { ...emptyIntake(), loanAmountCents: $(4_200_000), propertyState: "AZ", requiresNonRecourse: false };
-    expect(mergeIntake(rules, ai)).toEqual({ ...rules, loanAmountCents: $(4_200_000), propertyState: "AZ", requiresNonRecourse: false });
+describe("setFields", () => {
+  it("lists the fields that are set, in field order", () => {
+    expect(setFields({ ...emptyIntake(), requiresNonRecourse: true, program: "PRIVATE_BRIDGE", ltvPct: 70, loanAmountCents: $(4_000_000) })).toEqual(["program", "loanAmountCents", "ltvPct", "requiresNonRecourse"]);
+    expect(setFields(emptyIntake())).toEqual([]);
   });
-  it("keeps the base when the overlay is empty", () => {
-    expect(mergeIntake(rules, emptyIntake())).toEqual(rules);
-    expect(setFields(rules)).toEqual(["program", "loanAmountCents", "ltvPct", "requiresNonRecourse"]);
+});
+
+describe("combineReads", () => {
+  const rules: IntakeProfile = { ...emptyIntake(), program: "PRIVATE_BRIDGE", propertyState: "LA", loanAmountCents: $(2_000_000), dscr: 1.4 };
+  const current: IntakeProfile = { ...emptyIntake(), program: "PRIVATE_BRIDGE", propertyState: "CA", loanAmountCents: $(5_000_000) };
+
+  it("uses the rules alone when there is no AI read", () => {
+    expect(combineReads({ current: null, rules, ai: null })).toEqual(rules);
+    // A follow-up read by the rules alone lays its values over the current ones.
+    expect(combineReads({ current, rules, ai: null })).toEqual({ ...current, propertyState: "LA", loanAmountCents: $(2_000_000), dscr: 1.4 });
+  });
+
+  it("takes every value the AI sets, and the rules only where it says null", () => {
+    const ai: IntakeProfile = { ...emptyIntake(), program: "AGENCY", propertyState: "CA" };
+    expect(combineReads({ current: null, rules, ai })).toEqual({ ...rules, program: "AGENCY", propertyState: "CA" });
+  });
+
+  it("on a follow-up, keeps a current value the AI left null; the rules fill only an empty field", () => {
+    const ai: IntakeProfile = { ...emptyIntake(), propertyState: "CA" };
+    expect(combineReads({ current, rules, ai })).toEqual({ ...current, dscr: 1.4 });
   });
 });
 
