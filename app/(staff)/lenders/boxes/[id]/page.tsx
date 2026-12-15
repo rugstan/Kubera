@@ -60,7 +60,7 @@ async function BoxData({ params, searchParams }: { params: Params; searchParams:
     <>
       <div>
         {lender ? (
-          <Link className="text-sm text-titanium hover:text-ink" href={`/lenders/${lender.id}#credit-boxes`}>
+          <Link className="text-sm text-titanium [overflow-wrap:anywhere] hover:text-ink" href={`/lenders/${lender.id}#credit-boxes`}>
             ← {lender.name}
           </Link>
         ) : (

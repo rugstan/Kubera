@@ -41,7 +41,7 @@ async function NewBoxData({ searchParams }: { searchParams: Search }) {
     <>
       {from ? (
         <p className="text-sm text-titanium">
-          <Link className="text-titanium hover:text-ink" href={`/lenders/${from.id}#credit-boxes`}>
+          <Link className="text-titanium [overflow-wrap:anywhere] hover:text-ink" href={`/lenders/${from.id}#credit-boxes`}>
             ← {from.name}
           </Link>
         </p>
