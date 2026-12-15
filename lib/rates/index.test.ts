@@ -3,7 +3,7 @@ import { FALLBACK_BENCHMARKS, FALLBACK_BENCHMARKS_AS_OF } from "@/lib/sizing/ass
 
 vi.mock("next/cache", () => ({ cacheLife: () => {}, cacheTag: () => {} }));
 
-const { getMarketSnapshot } = await import("./index");
+const { fetchMarketSnapshot, getMarketSnapshot, sameSnapshot } = await import("./index");
 
 const csv = (rows: [string, number][]) => ["observation_date,X", ...rows.map(([d, v]) => `${d},${v}`)].join("\n");
 
@@ -36,5 +36,41 @@ describe("getMarketSnapshot", () => {
     const snap = await getMarketSnapshot();
     expect(snap.live).toBe(false);
     expect(snap.asOf).toBe(FALLBACK_BENCHMARKS_AS_OF);
+  });
+});
+
+describe("sameSnapshot", () => {
+  const snap = { benchmarks: { fiveYear: 4.05, tenYear: 4.33, sofr30: 3.87, prime: 6.75 }, items: [], asOf: "2026-12-14", live: true };
+  const row = { as_of: "2026-12-14", live: true, benchmarks: { fiveYear: 4.05, tenYear: 4.33, sofr30: 3.87, prime: 6.75 } };
+
+  it("matches a stored row with the same date, live flag and figures", () => {
+    expect(sameSnapshot(row, snap)).toBe(true);
+    // jsonb numbers may come back as strings from some drivers; dates may carry a time.
+    expect(sameSnapshot({ ...row, as_of: "2026-12-14T00:00:00Z", benchmarks: { fiveYear: "4.05", tenYear: "4.33", sofr30: "3.87", prime: "6.75" } }, snap)).toBe(true);
+  });
+
+  it("differs on a new date, a changed figure, the live flag or a missing figure", () => {
+    expect(sameSnapshot({ ...row, as_of: "2026-12-11" }, snap)).toBe(false);
+    expect(sameSnapshot({ ...row, benchmarks: { ...row.benchmarks, sofr30: 3.86 } }, snap)).toBe(false);
+    expect(sameSnapshot({ ...row, live: false }, snap)).toBe(false);
+    expect(sameSnapshot({ ...row, benchmarks: { fiveYear: 4.05, tenYear: 4.33, sofr30: 3.87 } }, snap)).toBe(false);
+    expect(sameSnapshot({ ...row, benchmarks: null }, snap)).toBe(false);
+  });
+});
+
+describe("fetchMarketSnapshot", () => {
+  it("reads FRED on every call (the cron compares fresh figures)", async () => {
+    const fetchSpy = vi.fn(async () => new Response(csv([["2026-10-29", 4.1], ["2026-10-30", 4.12]])));
+    vi.stubGlobal("fetch", fetchSpy);
+    await fetchMarketSnapshot();
+    await fetchMarketSnapshot();
+    expect(fetchSpy).toHaveBeenCalledTimes(8);
+  });
+});
+
+describe("the rates cache profile", () => {
+  it("revalidates hourly as the fallback to the rates cron, and expires after a day", async () => {
+    const { default: config } = await import("@/next.config");
+    expect(config.cacheLife?.rates).toEqual({ stale: 300, revalidate: 3_600, expire: 86_400 });
   });
 });

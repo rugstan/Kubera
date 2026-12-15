@@ -31,7 +31,10 @@ export type MarketSnapshot = {
 };
 
 // FRED publishes these series as keyless CSV. They update once per business
-// day, so a 15-minute cache is ample and keeps us well inside fair use.
+// day. Pages read them through getMarketSnapshot's cache (the "rates" cacheLife
+// profile in next.config.ts, an hour); the rates cron (app/api/cron/rates)
+// fetches them fresh every 15 minutes and refreshes that cache only when they
+// changed, which keeps us well inside fair use.
 const SERIES: Record<keyof Benchmarks, string> = {
   fiveYear: "DGS5",
   tenYear: "DGS10",
@@ -101,12 +104,19 @@ export function buildTicker(b: Benchmarks, changes: Partial<Record<keyof Benchma
   ];
 }
 
-/** Benchmarks plus derived program rates, cached for 15 minutes and tagged so the cron can refresh it. */
+/**
+ * Benchmarks plus derived program rates, cached (the "rates" profile, an hour)
+ * and tagged so the rates cron can refresh it as soon as FRED publishes.
+ */
 export async function getMarketSnapshot(): Promise<MarketSnapshot> {
   "use cache";
   cacheLife("rates");
   cacheTag("rates");
+  return fetchMarketSnapshot();
+}
 
+/** The same snapshot read straight from FRED, bypassing the cache (the rates cron). */
+export async function fetchMarketSnapshot(): Promise<MarketSnapshot> {
   const keys = Object.keys(SERIES) as (keyof Benchmarks)[];
   const results = await Promise.allSettled(keys.map((k) => fetchFredSeries(SERIES[k])));
 
@@ -132,4 +142,18 @@ export async function getMarketSnapshot(): Promise<MarketSnapshot> {
   // A fallback figure has no market date of its own, so a snapshot that uses
   // any carries the date the fallbacks were set rather than a fresh-looking one.
   return { benchmarks, items: buildTicker(benchmarks, changes), asOf: live && asOf ? asOf : FALLBACK_BENCHMARKS_AS_OF, live };
+}
+
+/** A rate_snapshots row as stored by the rates cron. */
+export type StoredSnapshot = { as_of: string; live: boolean; benchmarks: Partial<Record<keyof Benchmarks, number | string>> | null };
+
+/**
+ * True when a stored snapshot carries the same date, live flag and benchmark
+ * values as `snap`. Everything the pages show (the ticker, /rates, the
+ * calculators) is derived from these, so the rates cron refreshes them only
+ * when this is false.
+ */
+export function sameSnapshot(stored: StoredSnapshot, snap: MarketSnapshot): boolean {
+  if (String(stored.as_of).slice(0, 10) !== snap.asOf || stored.live !== snap.live) return false;
+  return (Object.keys(SERIES) as (keyof Benchmarks)[]).every((k) => Number(stored.benchmarks?.[k]) === snap.benchmarks[k]);
 }

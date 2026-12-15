@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
 
-// The rates job expires the "rates" cache tag (the rate ticker in the site
-// layout), so every page that shows it is rendered again on its next visit.
+// The rates job marks the "rates" cache tag (the rate ticker in the site
+// layout) stale when FRED's figures changed (on every live run here: the e2e
+// server has no database to compare with), so every page that shows it is
+// rendered again on its next visit.
 // The prerendered [slug] pages used to fail that render with a 500 and keep
 // failing until the next deploy. Each one must still load after the job runs.
 const PAGES = ["/financing/multifamily", "/financing/hotels", "/structures/assisted-living-sba-504-refinance", "/california/los-angeles", "/calculators/dscr", "/financing"];
