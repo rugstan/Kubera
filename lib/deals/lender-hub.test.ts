@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { NOW, creditBox, panelLender } from "@/lib/agents/lenders/test-fixtures";
 import type { CreditBox } from "@/lib/agents/lenders/types";
-import { boxCountLabel, boxCountsByLender, boxDefaultsFromLender, lenderGoLive, profileBoxConflicts } from "./lender-hub";
+import { boxCountLabel, boxCountsByLender, boxDefaultsFromLender, lenderDefaultsFromBox, lenderGoLive, profileBoxConflicts } from "./lender-hub";
 
 const DAY = 86_400_000;
 const box = (over: Partial<CreditBox>) => creditBox({ label: "HUD West", status: "approved", programs: ["HUD_232"], states: [], minLoanCents: null, maxLoanCents: null, ...over });
@@ -117,5 +117,18 @@ describe("boxDefaultsFromLender", () => {
     expect(d).toEqual({ lenderId: "l-9", programs: ["SBA_504"], states: ["CA"], minLoanCents: 100, maxLoanCents: 900 });
     d.programs.push("SBA_7A");
     expect(lender.programs).toEqual(["SBA_504"]);
+  });
+});
+
+describe("lenderDefaultsFromBox", () => {
+  const reg = box({ label: "Harbor Bridge Capital · Debt fund (registration)", programs: ["PRIVATE_BRIDGE", "PIP_BRIDGE"], states: ["CA"], minLoanCents: 50_000_000, maxLoanCents: null });
+
+  it("takes the organization's name, and the box's programs, states and size", () => {
+    expect(lenderDefaultsFromBox(reg, "  Harbor Bridge Capital LLC ")).toEqual({ name: "Harbor Bridge Capital LLC", programs: ["PRIVATE_BRIDGE", "PIP_BRIDGE"], states: ["CA"], minLoanCents: 50_000_000, maxLoanCents: null });
+  });
+
+  it("falls back to the box label before its first separator", () => {
+    expect(lenderDefaultsFromBox(reg, null).name).toBe("Harbor Bridge Capital");
+    expect(lenderDefaultsFromBox({ ...reg, label: "Plain label" }, "").name).toBe("Plain label");
   });
 });

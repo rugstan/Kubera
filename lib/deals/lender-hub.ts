@@ -125,6 +125,16 @@ export function boxCountLabel(c: BoxCounts | undefined): string {
   return `${c.other} rejected or retired`;
 }
 
+/**
+ * Starting values for a lender created from a /partners registration's credit
+ * box: the registering organization's name (else the box label up to its first
+ * " · "), and the box's programs, states and loan size. Form defaults only.
+ */
+export function lenderDefaultsFromBox(box: Pick<CreditBox, "label" | "programs" | "states" | "minLoanCents" | "maxLoanCents">, organization: string | null): Pick<LenderPanelEntry, "name" | "programs" | "states" | "minLoanCents" | "maxLoanCents"> {
+  const name = organization?.trim() || box.label.split(" · ")[0]!.trim() || box.label;
+  return { name: name.slice(0, 160), programs: [...box.programs], states: [...box.states], minLoanCents: box.minLoanCents, maxLoanCents: box.maxLoanCents };
+}
+
 export type BoxDefaults = Pick<CreditBox, "lenderId" | "programs" | "states" | "minLoanCents" | "maxLoanCents">;
 
 /**

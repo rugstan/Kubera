@@ -80,7 +80,16 @@ async function BoxData({ params, searchParams }: { params: Params; searchParams:
       <Flash error={sp.error} notice={sp.notice} />
       <Conflicts id="box-conflicts" items={conflicts} title="Where this box and its lender's lending profile disagree" />
       {write ? (
-        <Section description="Approve only appetite you have confirmed with the lender. Approval links the box to a panel lender whose programs cover it." title="Review">
+        <Section description="Approve only appetite you have confirmed with the lender. Approval links the box to a lender whose lending profile covers its programs." title="Review">
+          {!box.lenderId && box.source === "partner_registration" && box.partnerId ? (
+            <p className="mb-4 text-sm">
+              Not on the lender list yet?{" "}
+              <Link className="text-accent underline" href={`/lenders/new?fromBox=${box.id}`}>
+                Create a lender from this registration
+              </Link>
+              . The box is linked to it and stays in review.
+            </p>
+          ) : null}
           <div className="flex flex-wrap gap-4">
             {box.status === "pending_review" ? (
               <>

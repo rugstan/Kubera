@@ -502,3 +502,80 @@ describe("saveLenderProfileAction", () => {
     expect((await save(f)).error).toBe("Lender not found");
   });
 });
+
+describe("saveLenderAction from a /partners registration (fromBox)", () => {
+  const PARTNER = "40000000-0000-4000-8000-000000000001";
+  const boxes = () => demo.demoDesks()!.lenderStore;
+  const registrationBox = (over: Record<string, unknown> = {}) =>
+    boxes().insertBox(
+      {
+        label: "Harbor Bridge Capital · Debt fund (registration)",
+        programs: ["PRIVATE_BRIDGE"],
+        assetClasses: [],
+        states: ["CA"],
+        minLoanCents: 50_000_000,
+        maxLoanCents: 2_000_000_000,
+        maxLtvPct: 70,
+        maxLtcPct: null,
+        minDscr: null,
+        minDebtYieldPct: null,
+        lienPositions: ["first"],
+        recourse: null,
+        maxTermMonths: null,
+        maxAmortizationMonths: null,
+        maxIoMonths: null,
+        rateMinPct: null,
+        rateMaxPct: null,
+        originationFeePct: null,
+        brokerCompensationPct: 1,
+        typicalCloseDays: null,
+        franchiseRequirements: null,
+        notes: "Imported from the /partners registration.",
+        lenderId: null,
+        partnerId: PARTNER,
+        source: "partner_registration",
+        status: "pending_review",
+        verifiedAt: null,
+        verifiedBy: null,
+        reviewedAt: null,
+        reviewedBy: null,
+        reviewNote: null,
+        ...over,
+      },
+      "import",
+      new Date(),
+    );
+  const fromForm = (fromBox: string) => {
+    const f = form({ name: "Harbor Bridge Capital", category: "CFL_LICENSEE", feeSplitKind: "none", states: "CA", minLoan: "500,000", maxLoan: "20,000,000", fromBox });
+    f.append("programs", "PRIVATE_BRIDGE");
+    return f;
+  };
+
+  it("creates the lender with the registration's partner id and links its box, which stays pending review", async () => {
+    as(who.broker);
+    const box = await registrationBox();
+    const u = await call(() => actions.saveLenderAction(fromForm(box.id)));
+    const id = u.pathname.split("/").pop()!;
+    expect(u.pathname).toBe(`/lenders/${id}`);
+    expect(u.searchParams.get("notice")).toBe("Lender added from the /partners registration. Its credit box is linked below and waits for broker review.");
+    expect(await store().getLender(id)).toMatchObject({ name: "Harbor Bridge Capital", partnerId: PARTNER });
+    const linked = (await boxes().getBox(box.id))!;
+    expect(linked).toMatchObject({ lenderId: id, status: "pending_review", reviewedAt: null, maxLtvPct: 70, notes: "Imported from the /partners registration.", recordVersion: 2 });
+  });
+
+  it("refuses a box that is already linked or is not a registration, and adds nothing", async () => {
+    as(who.broker);
+    const count = store().lenders.size;
+    const linked = await registrationBox({ lenderId: BANK, partnerId: "40000000-0000-4000-8000-000000000002" });
+    const taken = await call(() => actions.saveLenderAction(fromForm(linked.id)));
+    expect(`${taken.pathname}?fromBox=${taken.searchParams.get("fromBox")}`).toBe(`/lenders/new?fromBox=${linked.id}`);
+    expect(taken.searchParams.get("error")).toBe("That registration's credit box is already linked to a lender");
+    const staffBox = await registrationBox({ lenderId: BANK, partnerId: null, source: "staff" });
+    expect((await call(() => actions.saveLenderAction(fromForm(staffBox.id)))).searchParams.get("error")).toBe("Registration box not found");
+    const bogus = await call(() => actions.saveLenderAction(fromForm("https://evil.example/")));
+    expect(bogus.pathname).toBe("/lenders/new");
+    expect(bogus.searchParams.get("fromBox")).toBeNull();
+    expect(bogus.searchParams.get("error")).toBe("Registration box not found");
+    expect(store().lenders.size).toBe(count);
+  });
+});

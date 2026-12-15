@@ -39,6 +39,8 @@ import {
   type RevealFailure,
 } from "@/lib/deals/lender-directory";
 import { boxNotesFor } from "@/lib/deals/lender-boxes";
+import { lenderRuntime } from "@/lib/agents/lenders/runtime";
+import { saveCreditBox } from "@/lib/agents/lenders/service";
 import { parseLenderListQuery, serializeLenderListQuery } from "@/lib/deals/lender-list";
 import { deriveLenderLoanTypes } from "@/lib/deals/loan-types";
 import { requestFingerprint } from "@/lib/auth/dal";
@@ -756,18 +758,38 @@ function lenderProfileInput(f: FormData) {
   };
 }
 
+/**
+ * fromBox: the unlinked /partners registration box a new lender is created from
+ * (/lenders/new?fromBox=<id>), or null. Refused when it is not a registration
+ * box or is already linked to a lender.
+ */
+async function registrationBox(f: FormData) {
+  const boxId = str(f, "fromBox");
+  if (!boxId) return null;
+  const lenders = lenderRuntime();
+  if (!lenders) throw new DealError("Lender matching storage is not configured");
+  const box = UUID.test(boxId) ? await lenders.store.getBox(boxId) : null;
+  if (!box || box.source !== "partner_registration" || !box.partnerId) throw new DealError("Registration box not found");
+  if (box.lenderId) throw new DealError("That registration's credit box is already linked to a lender");
+  return { box, boxes: lenders.store };
+}
+
 export async function saveLenderAction(f: FormData): Promise<never> {
   let created: string | null = null;
   let contactError: string | null = null;
   let suggested = false;
+  let fromRegistration = false;
   try {
     const staff = requirePermission(await currentStaff(), "write");
     const rt = dealDeskRuntime();
     if (!rt) throw new DealError("Deal desk storage is not configured");
     const contactName = opt(f, "contactName");
     const contactEmail = opt(f, "contactEmail");
+    const from = await registrationBox(f);
     const input = parseLender({
       ...lenderProfileInput(f),
+      // A lender created from a registration remembers it, so a re-import keeps the box linked.
+      partnerId: from?.box.partnerId ?? null,
       loanTypes: ids(f, "loanTypes"),
       verifiedAt: bool(f, "verifiedNow") ? rt.now().toISOString() : null,
       verifiedBy: bool(f, "verifiedNow") ? staff.actor : null,
@@ -781,18 +803,31 @@ export async function saveLenderAction(f: FormData): Promise<never> {
     const inbox = !contactName && contactEmail ? primaryEmail.parse({ contactEmail }).contactEmail : null;
     const lender = await rt.store.insertLender(inbox ? { ...input, submissionEmail: inbox } : input, staff.actor, rt.now());
     created = lender.id;
+    if (from) {
+      // Link the registration's box to the new lender. It stays pending review: only reviewCreditBox approves.
+      try {
+        await saveCreditBox({ boxes: from.boxes, desk: rt.store, now: rt.now }, { id: from.box.id, expectedVersion: from.box.recordVersion, lenderId: lender.id, terms: from.box }, staff.actor);
+        fromRegistration = true;
+      } catch {
+        contactError = "The lender was added, but the registration's credit box changed meanwhile and was not linked. Link it on the box's page.";
+      }
+    }
     if (contact) {
       try {
         await addLenderContact(directoryDeps(rt), lender.id, contact, { makePrimary: true }, staff.actor);
       } catch (err) {
-        contactError = messageOf(err, NEW_LENDER_LABELS);
+        contactError ??= messageOf(err, NEW_LENDER_LABELS);
       }
     }
   } catch (err) {
-    redirect(withParam("/lenders/new", "error", messageOf(err, NEW_LENDER_LABELS)));
+    const fromBox = str(f, "fromBox");
+    redirect(withParam(UUID.test(fromBox) ? `/lenders/new?fromBox=${fromBox}` : "/lenders/new", "error", messageOf(err, NEW_LENDER_LABELS)));
   }
   revalidatePath("/lenders");
-  const notice = suggested
+  revalidatePath("/lenders/review");
+  const notice = fromRegistration
+    ? "Lender added from the /partners registration. Its credit box is linked below and waits for broker review."
+    : suggested
     ? "Lender added. Loan types were filled in from its programs and notes; check them below. Next: add its credit box."
     : "Lender added. Next: add its credit box, then contact info, contacts and account numbers below.";
   redirect(contactError ? withParam(lenderPath(created!), "error", contactError) : withParam(lenderPath(created!), "notice", notice));
