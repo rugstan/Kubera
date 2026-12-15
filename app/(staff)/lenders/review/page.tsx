@@ -12,6 +12,7 @@ import { currentStaff } from "@/lib/deals/runtime";
 import { can } from "@/lib/deals/session";
 import { DEAL_PROGRAM_LABELS } from "@/lib/deals/types";
 import { importRegistrationsAction, reviewBoxAction } from "../actions";
+import { STATUS_ORDER, STATUS_TONE, limits, statusLabel } from "../_lib/box-view";
 
 export const metadata: Metadata = { title: "Box review" };
 
@@ -34,20 +35,6 @@ export default function BoxReviewPage({ searchParams }: { searchParams: Search }
   );
 }
 
-const STATUS_TONE = { approved: "good", pending_review: "warn", rejected: "bad", retired: "neutral" } as const;
-const ORDER: CreditBox["status"][] = ["pending_review", "approved", "rejected", "retired"];
-
-function limits(b: CreditBox): string {
-  const parts = [
-    b.maxLtvPct !== null ? `LTV ≤ ${b.maxLtvPct}%` : null,
-    b.maxLtcPct !== null ? `LTC ≤ ${b.maxLtcPct}%` : null,
-    b.minDscr !== null ? `DSCR ≥ ${b.minDscr.toFixed(2)}x` : null,
-    b.minDebtYieldPct !== null ? `DY ≥ ${b.minDebtYieldPct}%` : null,
-    b.recourse ? b.recourse.replace("_", "-") : null,
-  ].filter(Boolean);
-  return parts.length ? parts.join(" · ") : "—";
-}
-
 async function BoxesData({ searchParams }: { searchParams: Search }) {
   const [staff, sp] = await Promise.all([currentStaff(), searchParams]);
   if (!staff) return <SignInRequired />;
@@ -57,9 +44,9 @@ async function BoxesData({ searchParams }: { searchParams: Search }) {
   const names = new Map(lenders.map((l) => [l.id, l.name]));
   const now = rt.desk.now();
   const write = can(staff, "write");
-  const sorted = [...boxes].sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || a.label.localeCompare(b.label));
+  const sorted = [...boxes].sort((a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) || a.label.localeCompare(b.label));
   const pending = boxes.filter((b) => b.status === "pending_review").length;
-  // The same loan-type filter as the Lender panel, on each box's linked panel lender (only type, match and q apply here).
+  // The same loan-type filter as the lender list, on each box's linked lender (only type, match and q apply here).
   const query = parseLenderListQuery(sp);
   const typesByLender = new Map(lenders.map((l) => [l.id, l.loanTypes]));
   const typesOf = (b: CreditBox) => (b.lenderId ? (typesByLender.get(b.lenderId) ?? []) : []);
@@ -108,13 +95,15 @@ async function BoxesData({ searchParams }: { searchParams: Search }) {
                       {b.label}
                     </Link>
                     <span className="mt-1 flex flex-wrap gap-1">
-                      <Badge tone={STATUS_TONE[b.status]}>{b.status.replace("_", " ")}</Badge>
+                      <Badge tone={STATUS_TONE[b.status]}>{statusLabel(b.status)}</Badge>
                       {b.source === "partner_registration" ? <Badge>registration</Badge> : null}
                     </span>
                   </span>,
                   b.lenderId ? (
                     <span className="flex flex-col gap-1" key="lt">
-                      <span>{names.get(b.lenderId) ?? "Unknown lender"}</span>
+                      <Link className="text-ink underline-offset-2 hover:underline" href={`/lenders/${b.lenderId}#credit-boxes`}>
+                        {names.get(b.lenderId) ?? "Unknown lender"}
+                      </Link>
                       <LoanTypeBadges types={typesOf(b)} />
                     </span>
                   ) : (

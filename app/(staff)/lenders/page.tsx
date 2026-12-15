@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
+import { lenderRuntime } from "@/lib/agents/lenders/runtime";
 import { lenderCategories } from "@/lib/compliance/schemas";
 import { maskedNumber } from "@/lib/deals/lender-accounts";
 import { formatPhone, telHref } from "@/lib/deals/lender-contacts";
+import { boxCountLabel, boxCountsByLender } from "@/lib/deals/lender-hub";
 import { appliedFilters, caStatus, emptyStateSuggestions, lenderListHref, lenderListView, parseLenderListQuery, serializeLenderListQuery, unreadAmount, type FilterLink as FilterLinkSpec, type LenderListQuery, type LenderListView } from "@/lib/deals/lender-list";
 import { LENDER_STALE_AFTER_DAYS, lenderStaleness } from "@/lib/deals/lenders";
 import { currentStaff, dealDeskRuntime } from "@/lib/deals/runtime";
@@ -133,7 +135,10 @@ async function LendersData({ searchParams }: { searchParams: Search }) {
   if (!rt) return <NotConfigured />;
   const query = parseLenderListQuery(sp);
   const amountText = unreadAmount(sp);
-  const [lenders, accounts] = await Promise.all([rt.store.listLenders(), rt.store.listAllLenderAccounts()]);
+  // The full read stays here: the facet counts need every row. One listBoxes() read, grouped in memory, fills the Credit boxes column.
+  const boxStore = lenderRuntime()?.store ?? null;
+  const [lenders, accounts, boxes] = await Promise.all([rt.store.listLenders(), rt.store.listAllLenderAccounts(), boxStore ? boxStore.listBoxes() : Promise.resolve(null)]);
+  const boxCounts = boxes ? boxCountsByLender(boxes) : null;
   const view = lenderListView(lenders, query);
   const accountsByLender = new Map<string, LenderAccount[]>();
   for (const a of accounts) accountsByLender.set(a.lenderId, [...(accountsByLender.get(a.lenderId) ?? []), a]);
@@ -182,7 +187,7 @@ async function LendersData({ searchParams }: { searchParams: Search }) {
           ) : (
             <Table
               empty="No lenders on the panel yet."
-              head={["Lender", "Contact", "Our account #", "Deal programs", "Size", "Fee split", "Verified", ""]}
+              head={["Lender", "Contact", "Our account #", "Deal programs", "Credit boxes", "Size", "Fee split", "Verified", ""]}
               label="Lenders matching the filters"
               rows={view.rows.map((l) => {
                 const s = lenderStaleness(l, now);
@@ -226,6 +231,14 @@ async function LendersData({ searchParams }: { searchParams: Search }) {
                   </span>,
                   <AccountCell accounts={accountsByLender.get(l.id) ?? []} key="acct" lenderId={l.id} lenderName={l.name} write={write} />,
                   l.programs.map((p) => DEAL_PROGRAM_LABELS[p]).join(", ") || "—",
+                  boxCounts ? (
+                    <Link className="whitespace-nowrap text-accent underline" href={`/lenders/${l.id}#credit-boxes`} key="b">
+                      {boxCountLabel(boxCounts.get(l.id))}
+                      <span className="sr-only"> for {l.name}</span>
+                    </Link>
+                  ) : (
+                    "—"
+                  ),
                   `${money(l.minLoanCents)} – ${money(l.maxLoanCents)}`,
                   split(l.feeSplitKind, l.feeSplitValue),
                   s.stale ? (

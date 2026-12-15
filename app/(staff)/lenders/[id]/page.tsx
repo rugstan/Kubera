@@ -3,9 +3,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { LENDER_ACCOUNT_KIND_LABELS, maskedNumber } from "@/lib/deals/lender-accounts";
-import { boxNotesFor } from "@/lib/deals/lender-boxes";
+import { boxNotesOf, boxesFor } from "@/lib/deals/lender-boxes";
 import { LENDER_CONTACT_CHANNEL_LABELS, LENDER_CONTACT_ROLE_LABELS, LENDER_CONTACT_SOURCE_LABELS, formatPhone, telHref } from "@/lib/deals/lender-contacts";
 import { suggestedLoanTypes } from "@/lib/deals/lender-directory";
+import { lenderGoLive } from "@/lib/deals/lender-hub";
 import { lenderStaleness } from "@/lib/deals/lenders";
 import { LENDER_LOAN_TYPE_LABELS, type LoanTypeReason } from "@/lib/deals/loan-types";
 import { currentStaff, dealDeskRuntime } from "@/lib/deals/runtime";
@@ -24,6 +25,8 @@ import {
   updateLenderContactAction,
 } from "@/app/(staff)/deals/actions";
 import { Badge, Check, Field, Flash, Loading, LoanTypeBadges, LoanTypeFieldset, NotConfigured, Section, Select, SignInRequired, Submit, Table, TextArea, when } from "@/app/(staff)/deals/ui";
+import { GoLiveChecklist } from "../_components/GoLiveChecklist";
+import { LenderBoxes } from "../_components/LenderBoxes";
 import { DirectoryForm } from "./DirectoryForm";
 import { RevealAccount } from "./RevealAccount";
 
@@ -33,6 +36,16 @@ type Params = Promise<{ id: string }>;
 type Search = Promise<{ notice?: string; error?: string }>;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The page's sections, in order: the "On this page" links. */
+const JUMP = [
+  { href: "#go-live", label: "Go-live checklist" },
+  { href: "#loan-types", label: "Loan types" },
+  { href: "#credit-boxes", label: "Credit boxes" },
+  { href: "#contact-info", label: "Contact info" },
+  { href: "#contacts", label: "Contacts" },
+  { href: "#accounts", label: "Account numbers" },
+];
 
 const NO_KEY_NOTICE = "Account numbers are unavailable: encryption is not configured on this server. Account numbers cannot be saved or shown until PII_ENCRYPTION_KEY is set; contacts and contact info still save.";
 
@@ -174,9 +187,9 @@ async function LenderData({ params, searchParams }: { params: Params; searchPara
   const rt = dealDeskRuntime();
   if (!rt) return <NotConfigured level={1} />;
   if (!UUID.test(id)) notFound();
-  const [lender, contacts, accounts] = await Promise.all([rt.store.getLender(id), rt.store.listLenderContacts(id, { includeLeft: true }), rt.store.listLenderAccounts(id)]);
+  const [lender, contacts, accounts, boxes] = await Promise.all([rt.store.getLender(id), rt.store.listLenderContacts(id, { includeLeft: true }), rt.store.listLenderAccounts(id), boxesFor(id)]);
   if (!lender) notFound();
-  const boxNotes = await boxNotesFor(id);
+  const boxNotes = boxNotesOf(boxes ?? []);
   const { types: suggested, reasons } = await suggestedLoanTypes({ store: rt.store, now: rt.now, boxNotes: async () => boxNotes }, lender);
   const differs = suggested.join(",") !== lender.loanTypes.join(",");
   const write = can(staff, "write");
@@ -184,10 +197,11 @@ async function LenderData({ params, searchParams }: { params: Params; searchPara
   const encryption = Boolean(rt.keyring ?? piiKeyring());
   const incomplete = !lender.mainPhone || !lender.contactEmail || !lender.websiteUrl;
   const appetite = lenderStaleness(lender, rt.now());
+  const goLive = lenderGoLive(lender, boxes ?? [], rt.now());
 
   return (
     <>
-      <div>
+      <div id="lender-status">
         <Link className="text-sm text-titanium hover:text-ink" href="/lenders">
           ← All lenders
         </Link>
@@ -212,6 +226,19 @@ async function LenderData({ params, searchParams }: { params: Params; searchPara
         ) : null}
       </div>
       <Flash error={sp.error} notice={sp.notice} />
+      <nav aria-label="On this page" className="-mt-2">
+        <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+          {JUMP.map((j) => (
+            <li key={j.href}>
+              <a className="inline-flex min-h-11 items-center text-accent underline-offset-2 hover:underline" href={j.href}>
+                {j.label}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+
+      <GoLiveChecklist items={goLive} matching={boxes !== null} />
 
       <Section description="How the lender list filters this lender. Deal programs, below, still drive matching and stage templates." id="loan-types" title="Loan types">
         <LoanTypeBadges empty="No loan types yet." types={lender.loanTypes} />
@@ -257,6 +284,8 @@ async function LenderData({ params, searchParams }: { params: Params; searchPara
           </div>
         ) : null}
       </Section>
+
+      <LenderBoxes boxes={boxes} lender={lender} now={rt.now()} write={write} />
 
       <Section id="contact-info" title="Contact info">
         <dl className="grid gap-4 sm:grid-cols-2">
