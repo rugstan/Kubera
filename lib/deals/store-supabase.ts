@@ -36,6 +36,7 @@ import type {
   FeeEntry,
   Form159Record,
   Invoice,
+  LenderOption,
   LenderOutreach,
   LenderPanelEntry,
   LoanBrokerOfRecord,
@@ -60,6 +61,8 @@ const PAGE = 1000;
 /** Every lender_accounts column except number_enc: list, insert and update never bring ciphertext back. */
 export const LENDER_ACCOUNT_COLUMNS = "id, lender_id, kind, label, number_last4, notes, record_version, created_at, created_by, updated_at, updated_by";
 const ACTIVE_CONTACT_COLUMNS = "id, lender_id, full_name, email, is_primary, status";
+/** listLenderOptions: what a picker, a name map or the loan-type filter needs, not the ~42-column panel row. */
+const LENDER_OPTION_COLUMNS = "id, name, programs, loan_types, active";
 
 type PgError = { message: string; code?: string };
 
@@ -223,11 +226,27 @@ export class SupabaseDealDeskStore implements DealDeskStore {
     return lenders.map((r) => lenderFromRow(r, byLender.get(String(r.id)) ?? []));
   }
 
+  async listLenderOptions(opts: { activeOnly?: boolean } = {}): Promise<LenderOption[]> {
+    const rows = await this.selectAll((from, to) => {
+      let q = this.db.from("lender_panel").select(LENDER_OPTION_COLUMNS);
+      if (opts.activeOnly) q = q.eq("active", true);
+      return q.order("name").order("id").range(from, to);
+    }, "list lender options");
+    return rows.map((r) => ({ id: String(r.id), name: String(r.name), programs: (r.programs ?? []) as LenderOption["programs"], loanTypes: (r.loan_types ?? []) as LenderOption["loanTypes"], active: Boolean(r.active) }));
+  }
+
   async getLender(id: string): Promise<LenderPanelEntry | null> {
     const { data, error } = await this.db.from("lender_panel").select("*").eq("id", id).maybeSingle();
     fail(error, "read lender_panel");
     if (!data) return null;
     return lenderFromRow(data as Row, await this.activeContactsOf(id));
+  }
+
+  async getLenderByName(name: string): Promise<LenderPanelEntry | null> {
+    const { data, error } = await this.db.from("lender_panel").select("*").eq("name", name).order("id").limit(1).maybeSingle();
+    fail(error, "read lender_panel");
+    if (!data) return null;
+    return lenderFromRow(data as Row, await this.activeContactsOf(String((data as Row).id)));
   }
 
   async insertLender(input: NewLender, actor: string): Promise<LenderPanelEntry> {

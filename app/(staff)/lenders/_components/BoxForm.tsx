@@ -2,7 +2,7 @@
 
 import { Field, Select, Submit } from "@/app/(staff)/deals/ui";
 import { ASSET_CLASS_LABELS, assetClasses, lienPositions, recourseKinds, type CreditBox } from "@/lib/agents/lenders/types";
-import { DEAL_PROGRAM_LABELS, dealPrograms, type LenderPanelEntry } from "@/lib/deals/types";
+import { DEAL_PROGRAM_LABELS, dealPrograms, type LenderOption } from "@/lib/deals/types";
 import { saveBoxAction } from "../actions";
 
 const dollars = (cents: number | null | undefined) => (cents === null || cents === undefined ? null : String(cents / 100));
@@ -22,7 +22,7 @@ function Checks({ legend, name, options, selected }: { legend: string; name: str
   );
 }
 
-export function BoxForm({ box, lenders }: { box: CreditBox | null; lenders: LenderPanelEntry[] }) {
+export function BoxForm({ box, lenders }: { box: CreditBox | null; lenders: LenderOption[] }) {
   return (
     <form action={saveBoxAction} className="grid gap-4 sm:grid-cols-2">
       {box ? (

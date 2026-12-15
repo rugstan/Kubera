@@ -44,7 +44,7 @@ async function BoxData({ params, searchParams }: { params: Params; searchParams:
   const rt = lenderRuntime();
   if (!rt) return <NotConfigured level={1} />;
   if (!UUID.test(id)) notFound();
-  const [box, lenders] = await Promise.all([rt.store.getBox(id), rt.desk.store.listLenders()]);
+  const [box, lenders] = await Promise.all([rt.store.getBox(id), rt.desk.store.listLenderOptions()]);
   if (!box) notFound();
   const write = can(staff, "write");
   const lender = lenders.find((l) => l.id === box.lenderId) ?? null;

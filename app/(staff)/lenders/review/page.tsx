@@ -53,7 +53,7 @@ async function BoxesData({ searchParams }: { searchParams: Search }) {
   if (!staff) return <SignInRequired />;
   const rt = lenderRuntime();
   if (!rt) return <NotConfigured />;
-  const [boxes, lenders] = await Promise.all([rt.store.listBoxes(), rt.desk.store.listLenders()]);
+  const [boxes, lenders] = await Promise.all([rt.store.listBoxes(), rt.desk.store.listLenderOptions()]);
   const names = new Map(lenders.map((l) => [l.id, l.name]));
   const now = rt.desk.now();
   const write = can(staff, "write");

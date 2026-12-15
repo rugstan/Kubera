@@ -181,6 +181,13 @@ type LenderPanelFields = {
  */
 export type LenderPanelEntry = LenderPanelFields & LenderContactInfo & LenderDerivedContacts;
 
+/**
+ * The few lender columns a picker or a name lookup needs (lib/deals/store.ts
+ * listLenderOptions). The full panel row is ~42 columns; a page that only names
+ * lenders reads this instead.
+ */
+export type LenderOption = Pick<LenderPanelEntry, "id" | "name" | "programs" | "loanTypes" | "active">;
+
 /** A lender_panel row as stored (no derived contact fields). */
 export type LenderRow = Omit<LenderPanelEntry, keyof LenderDerivedContacts>;
 

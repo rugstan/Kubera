@@ -31,7 +31,7 @@ async function NewBoxData({ searchParams }: { searchParams: Search }) {
   const rt = lenderRuntime();
   if (!rt) return <NotConfigured />;
   if (!can(staff, "write")) return <Flash error="Adding credit boxes needs broker or admin access." />;
-  const lenders = await rt.desk.store.listLenders();
+  const lenders = await rt.desk.store.listLenderOptions();
   return (
     <>
       <Flash error={sp.error} />

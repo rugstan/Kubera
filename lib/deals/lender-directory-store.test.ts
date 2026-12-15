@@ -54,6 +54,26 @@ describe("lender rows", () => {
   });
 });
 
+describe("slim lender reads", () => {
+  it("lists only id, name, programs, loan types and active, by name, honoring activeOnly", async () => {
+    const { store, a, b } = await world();
+    const off = await store.insertLender(lenderInput({ name: "Archer Bridge", active: false, programs: ["PRIVATE_BRIDGE"], loanTypes: ["bridge"] }), "broker:ana", T0);
+    const options = await store.listLenderOptions();
+    expect(options.map((o) => o.name)).toEqual(["Archer Bridge", "Cambridge Realty Capital", "Greystone"]);
+    expect(options[0]).toEqual({ id: off.id, name: "Archer Bridge", programs: ["PRIVATE_BRIDGE"], loanTypes: ["bridge"], active: false });
+    for (const o of options) expect(Object.keys(o).sort()).toEqual(["active", "id", "loanTypes", "name", "programs"]);
+    expect((await store.listLenderOptions({ activeOnly: true })).map((o) => o.id)).toEqual([a.id, b.id]);
+  });
+
+  it("finds one lender by its exact name, with the derived recipient", async () => {
+    const { store, a } = await world();
+    await addPrimaryContact(store, a.id, { fullName: "Kim Park", email: "kim@cambridge.example" });
+    expect(await store.getLenderByName("Cambridge Realty Capital")).toMatchObject({ id: a.id, contactEmail: "kim@cambridge.example", contactName: "Kim Park" });
+    expect(await store.getLenderByName("cambridge realty capital")).toBeNull();
+    expect(await store.getLenderByName("Nobody Lending")).toBeNull();
+  });
+});
+
 describe("contacts", () => {
   it("inserts contacts as non-primary; setPrimaryLenderContact switches the one primary", async () => {
     const { store, a } = await world();

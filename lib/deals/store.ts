@@ -28,6 +28,7 @@ import type {
   FeeEntry,
   Form159Record,
   Invoice,
+  LenderOption,
   LenderOutreach,
   LenderPanelEntry,
   LoanBrokerOfRecord,
@@ -114,8 +115,13 @@ export interface DealDeskStore {
   publishStageTemplate(t: StageTemplate, digest: string): Promise<void>;
 
   // Lender panel
+  /** Every lender, whole rows with the derived recipient. Pages that only name lenders use listLenderOptions. */
   listLenders(opts?: { activeOnly?: boolean }): Promise<LenderPanelEntry[]>;
+  /** Every lender's id, name, programs, loan types and active flag, by name then id: for pickers, name maps and filters. */
+  listLenderOptions(opts?: { activeOnly?: boolean }): Promise<LenderOption[]>;
   getLender(id: string): Promise<LenderPanelEntry | null>;
+  /** The lender with exactly this name (the lowest id if several share it), or null. */
+  getLenderByName(name: string): Promise<LenderPanelEntry | null>;
   insertLender(input: NewLender, actor: string, now: Date): Promise<LenderPanelEntry>;
   updateLender(id: string, patch: Partial<NewLender>, actor: string, now: Date): Promise<LenderPanelEntry>;
 
@@ -342,8 +348,20 @@ export class MemoryDealDeskStore implements DealDeskStore {
       .map((l) => this.withContacts(l));
   }
 
+  async listLenderOptions(opts: { activeOnly?: boolean } = {}): Promise<LenderOption[]> {
+    return [...this.lenders.values()]
+      .filter((l) => !opts.activeOnly || l.active)
+      .sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map((l) => clone({ id: l.id, name: l.name, programs: l.programs, loanTypes: l.loanTypes, active: l.active }));
+  }
+
   async getLender(id: string): Promise<LenderPanelEntry | null> {
     const l = this.lenders.get(id);
+    return l ? this.withContacts(l) : null;
+  }
+
+  async getLenderByName(name: string): Promise<LenderPanelEntry | null> {
+    const l = [...this.lenders.values()].filter((x) => x.name === name).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
     return l ? this.withContacts(l) : null;
   }
 
