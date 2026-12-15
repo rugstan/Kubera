@@ -85,6 +85,13 @@ describe("slim lender reads", () => {
     expect(await store.getLenderByName("cambridge realty capital")).toBeNull();
     expect(await store.getLenderByName("Nobody Lending")).toBeNull();
   });
+
+  it("returns null when several lenders share the name, so no caller picks one of them", async () => {
+    const { store } = await world();
+    expect(await store.getLenderByName("Greystone")).not.toBeNull();
+    await store.insertLender(lenderInput({ name: "Greystone", submissionEmail: "desk@other-greystone.example" }), "broker:ana", T0);
+    expect(await store.getLenderByName("Greystone")).toBeNull();
+  });
 });
 
 describe("contacts", () => {

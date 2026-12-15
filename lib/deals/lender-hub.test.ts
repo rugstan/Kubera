@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { NOW, creditBox, panelLender } from "@/lib/agents/lenders/test-fixtures";
 import type { CreditBox } from "@/lib/agents/lenders/types";
-import { boxCountLabel, boxCountsByLender, boxDefaultsFromLender, lenderDefaultsFromBox, lenderGoLive, profileBoxConflicts } from "./lender-hub";
+import { boxCountLabel, boxCountsByLender, boxDefaultsFromLender, lenderDefaultsFromBox, lenderGoLive, lenderNameClash, lenderNameKey, profileBoxConflicts } from "./lender-hub";
 
 const DAY = 86_400_000;
 const box = (over: Partial<CreditBox>) => creditBox({ label: "HUD West", status: "approved", programs: ["HUD_232"], states: [], minLoanCents: null, maxLoanCents: null, ...over });
@@ -42,6 +42,25 @@ describe("profileBoxConflicts", () => {
     const wild = { programs: ["SBA_504" as const], minLoanCents: 1, states: [] };
     expect(profileBoxConflicts(lender, [box({ ...wild, status: "rejected" }), box({ ...wild, status: "retired" })])).toEqual([]);
     expect(profileBoxConflicts(lender, [box({ ...wild, status: "pending_review", states: ["CA"] })])).toHaveLength(2);
+  });
+});
+
+describe("lenderNameKey and lenderNameClash", () => {
+  const lenders = [
+    { id: "a", name: "Sample Private Fund (demo)" },
+    { id: "b", name: "Example  Community Bank" },
+  ];
+
+  it("compares names trimmed, case-insensitive and with runs of spaces as one", () => {
+    expect(lenderNameKey("  Example   COMMUNITY bank ")).toBe("example community bank");
+    expect(lenderNameClash(" sample private fund (DEMO) ", lenders)).toEqual(lenders[0]);
+    expect(lenderNameClash("Example Community Bank", lenders)).toEqual(lenders[1]);
+    expect(lenderNameClash("Sample Private Fund II", lenders)).toBeNull();
+  });
+
+  it("lets a lender keep or re-case its own name", () => {
+    expect(lenderNameClash("SAMPLE PRIVATE FUND (demo)", lenders, "a")).toBeNull();
+    expect(lenderNameClash("Sample Private Fund (demo)", lenders, "b")).toEqual(lenders[0]);
   });
 });
 

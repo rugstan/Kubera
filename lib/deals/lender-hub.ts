@@ -48,6 +48,22 @@ export function profileBoxConflicts(lender: ProfileFields, boxes: readonly BoxFi
   return out;
 }
 
+/** How lender names compare: trimmed, case-insensitive, runs of spaces as one. */
+export function lenderNameKey(name: string): string {
+  return name.trim().replace(/\s+/g, " ").toLocaleLowerCase("en-US");
+}
+
+/**
+ * Another lender already called `name` (by lenderNameKey), or null. `selfId`
+ * is the lender being renamed, which may keep or re-case its own name. Two
+ * lenders with one name would make a lookup by name (a loan file records its
+ * lender by name only) unable to tell them apart.
+ */
+export function lenderNameClash<T extends { id: string; name: string }>(name: string, lenders: readonly T[], selfId: string | null = null): T | null {
+  const key = lenderNameKey(name);
+  return lenders.find((l) => l.id !== selfId && lenderNameKey(l.name) === key) ?? null;
+}
+
 export type GoLiveItem = {
   key: "active" | "category" | "verified" | "email" | "box";
   label: string;

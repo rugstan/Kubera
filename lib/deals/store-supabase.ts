@@ -243,10 +243,12 @@ export class SupabaseDealDeskStore implements DealDeskStore {
   }
 
   async getLenderByName(name: string): Promise<LenderPanelEntry | null> {
-    const { data, error } = await this.db.from("lender_panel").select("*").eq("name", name).order("id").limit(1).maybeSingle();
+    // Two rows are enough to tell "exactly one" from "ambiguous".
+    const { data, error } = await this.db.from("lender_panel").select("*").eq("name", name).order("id").limit(2);
     fail(error, "read lender_panel");
-    if (!data) return null;
-    return lenderFromRow(data as Row, await this.activeContactsOf(String((data as Row).id)));
+    const rows = (data ?? []) as Row[];
+    if (rows.length !== 1) return null;
+    return lenderFromRow(rows[0]!, await this.activeContactsOf(String(rows[0]!.id)));
   }
 
   async insertLender(input: NewLender, actor: string): Promise<LenderPanelEntry> {

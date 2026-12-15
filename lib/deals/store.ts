@@ -120,7 +120,11 @@ export interface DealDeskStore {
   /** Every lender's id, name, programs, loan types and active flag, by name then id: for pickers, name maps and filters. */
   listLenderOptions(opts?: { activeOnly?: boolean }): Promise<LenderOption[]>;
   getLender(id: string): Promise<LenderPanelEntry | null>;
-  /** The lender with exactly this name (the lowest id if several share it), or null. */
+  /**
+   * The one lender with exactly this name, or null when there is none or when
+   * several share it: the caller cannot tell which firm is meant, so it must not
+   * pick one (a modification notice then falls back to "send manually").
+   */
   getLenderByName(name: string): Promise<LenderPanelEntry | null>;
   insertLender(input: NewLender, actor: string, now: Date): Promise<LenderPanelEntry>;
   /**
@@ -366,8 +370,8 @@ export class MemoryDealDeskStore implements DealDeskStore {
   }
 
   async getLenderByName(name: string): Promise<LenderPanelEntry | null> {
-    const l = [...this.lenders.values()].filter((x) => x.name === name).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
-    return l ? this.withContacts(l) : null;
+    const matches = [...this.lenders.values()].filter((x) => x.name === name);
+    return matches.length === 1 ? this.withContacts(matches[0]!) : null;
   }
 
   async insertLender(input: NewLender, actor: string, now: Date): Promise<LenderPanelEntry> {

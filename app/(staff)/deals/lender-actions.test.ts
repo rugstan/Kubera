@@ -314,6 +314,15 @@ describe("saveLenderAction", () => {
     expect(l).toMatchObject({ primaryContactName: "Jordan Park", contactEmail: "jordan@harbor.example", contactName: "Jordan Park", submissionEmail: null });
   });
 
+  it("refuses a name another lender already has, trimmed and in any case, and adds nothing", async () => {
+    as(who.broker);
+    const count = store().lenders.size;
+    const u = await call(() => actions.saveLenderAction(lenderForm({ name: "  example community BANK (demo) " })));
+    expect(u.pathname).toBe("/lenders/new");
+    expect(u.searchParams.get("error")).toBe("Name: another lender is already called “Example Community Bank (demo)”. Use a different name, or edit that lender instead.");
+    expect(store().lenders.size).toBe(count);
+  });
+
   it("files an email without a name as the submission inbox, and validates before inserting", async () => {
     as(who.broker);
     const u = await call(() => actions.saveLenderAction(lenderForm({ contactEmail: "deals@harbor.example" })));
@@ -507,6 +516,17 @@ describe("saveLenderProfileAction", () => {
     const add = await call(() => actions.saveLenderAction(f));
     expect(add.pathname).toBe("/lenders/new");
     expect(add.searchParams.get("error")).toBe("Programs: Pick at least one program");
+  });
+
+  it("refuses a rename to another lender's name (trimmed, any case), and lets a lender re-case its own", async () => {
+    as(who.broker);
+    const bankBefore = JSON.stringify(await store().getLender(BANK));
+    const clash = await save(await profileForm({ name: "  sample PRIVATE fund (demo) " }, ["SBA_504"], BANK));
+    expect(clash.error).toBe("Name: another lender is already called “Sample Private Fund (demo)”. Use a different name, or edit that lender instead.");
+    expect(JSON.stringify(await store().getLender(BANK))).toBe(bankBefore);
+    expect((await save(await profileForm({ name: "SAMPLE Private Fund (demo)" }))).notice).toBe("Lending profile saved.");
+    expect((await store().getLender(FUND))!.name).toBe("SAMPLE Private Fund (demo)");
+    expect((await save(await profileForm({ name: "Sample Private Fund II (demo)" }))).notice).toBe("Lending profile saved.");
   });
 
   it("refuses an id that is not a UUID or not a lender", async () => {

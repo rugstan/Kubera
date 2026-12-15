@@ -1,6 +1,7 @@
 // SupabaseDealDeskStore's slim lender reads against a fake PostgREST client:
 // listLenderOptions asks for five columns (not the ~42-column panel row) and
-// pages through every lender; getLenderByName reads one row by exact name.
+// pages through every lender; getLenderByName reads the one row with exactly
+// that name, and null when several share it.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 
@@ -10,7 +11,7 @@ const { SupabaseDealDeskStore } = await import("./store-supabase");
 
 type Op = [string, unknown[]];
 
-/** Fake PostgREST client: each table answers its rows, honoring .range() and .eq(); `.limit(1)` keeps one row. */
+/** Fake PostgREST client: each table answers its rows, honoring .range(), .eq() and .limit(). */
 function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
   const calls: { table: string; ops: Op[] }[] = [];
   const db = {
@@ -26,7 +27,8 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
               for (const [op, args] of call.ops) if (op === "eq") rows = rows.filter((r) => r[args[0] as string] === args[1]);
               const range = call.ops.find(([op]) => op === "range")?.[1] as [number, number] | undefined;
               if (range) rows = rows.slice(range[0], range[1] + 1);
-              if (call.ops.some(([op]) => op === "limit")) rows = rows.slice(0, 1);
+              const limit = call.ops.find(([op]) => op === "limit")?.[1][0] as number | undefined;
+              if (limit !== undefined) rows = rows.slice(0, limit);
               const single = call.ops.some(([op]) => op === "maybeSingle");
               return (resolve: (v: unknown) => void) => resolve({ data: single ? (rows[0] ?? null) : rows, error: null });
             }
@@ -87,7 +89,7 @@ describe("SupabaseDealDeskStore.listLenderOptions", () => {
 });
 
 describe("SupabaseDealDeskStore.getLenderByName", () => {
-  it("reads one row by exact name, lowest id first, with its active contacts for the recipient", async () => {
+  it("reads the one row with exactly that name, with its active contacts for the recipient", async () => {
     const { db, calls } = fakeDb({
       lender_panel: [lenderRow(7, { name: "First Bank", submission_email: "deals@first.example" }), lenderRow(9, { name: "Other Bank" })],
       lender_contacts: [{ id: "c1", lender_id: id(7), full_name: "Kim Park", email: "kim@first.example", is_primary: true, status: "active" }],
@@ -95,8 +97,13 @@ describe("SupabaseDealDeskStore.getLenderByName", () => {
     const store = new SupabaseDealDeskStore(db);
     expect(await store.getLenderByName("First Bank")).toMatchObject({ id: id(7), name: "First Bank", contactEmail: "kim@first.example", contactName: "Kim Park", minLoanCents: 100_000_000 });
     const read = calls.find((c) => c.table === "lender_panel")!;
-    expect(read.ops).toEqual(expect.arrayContaining([["eq", ["name", "First Bank"]], ["order", ["id"]], ["limit", [1]]]));
+    expect(read.ops).toEqual(expect.arrayContaining([["eq", ["name", "First Bank"]], ["order", ["id"]], ["limit", [2]]]));
     expect(await store.getLenderByName("No Such Lender")).toBeNull();
+  });
+
+  it("returns null when two rows share the name", async () => {
+    const { db } = fakeDb({ lender_panel: [lenderRow(7, { name: "First Bank" }), lenderRow(8, { name: "First Bank" })], lender_contacts: [] });
+    expect(await new SupabaseDealDeskStore(db).getLenderByName("First Bank")).toBeNull();
   });
 });
 

@@ -39,6 +39,7 @@ import {
   type RevealFailure,
 } from "@/lib/deals/lender-directory";
 import { boxNotesFor } from "@/lib/deals/lender-boxes";
+import { lenderNameClash, lenderNameKey } from "@/lib/deals/lender-hub";
 import { lenderRuntime } from "@/lib/agents/lenders/runtime";
 import { saveCreditBox } from "@/lib/agents/lenders/service";
 import { parseLenderListQuery, serializeLenderListQuery } from "@/lib/deals/lender-list";
@@ -758,6 +759,12 @@ function lenderProfileInput(f: FormData) {
   };
 }
 
+/** Refuses a name another lender already has (trimmed, case-insensitive), naming that lender. */
+async function assertLenderNameFree(rt: DealDeskRuntime, name: string, selfId: string | null = null): Promise<void> {
+  const clash = lenderNameClash(name, await rt.store.listLenderOptions(), selfId);
+  if (clash) throw new DealError(`Name: another lender is already called “${clash.name}”. Use a different name, or edit that lender instead.`);
+}
+
 /**
  * fromBox: the unlinked /partners registration box a new lender is created from
  * (/lenders/new?fromBox=<id>), or null. Refused when it is not a registration
@@ -801,6 +808,8 @@ export async function saveLenderAction(f: FormData): Promise<never> {
     // primary contact; an email alone becomes the submission inbox.
     const contact = contactName ? parseLenderContact({ fullName: contactName, email: contactEmail }) : null;
     const inbox = !contactName && contactEmail ? primaryEmail.parse({ contactEmail }).contactEmail : null;
+    // Every field is valid; the last check before inserting is that no other lender has this name.
+    await assertLenderNameFree(rt, input.name);
     const lender = await rt.store.insertLender(inbox ? { ...input, submissionEmail: inbox } : input, staff.actor, rt.now());
     created = lender.id;
     if (from) {
@@ -858,6 +867,8 @@ export async function saveLenderProfileAction(_prev: DirectoryFormState, f: Form
       const verifiedNow = bool(f, "verifiedNow");
       const now = rt.now();
       const p = parseLenderProfileEdit({ ...lenderProfileInput(f), loanTypes: current.loanTypes, verifiedAt: verifiedNow ? now.toISOString() : null, verifiedBy: verifiedNow ? staff.actor : null });
+      // A rename may not take another lender's name; keeping (or re-casing) its own is fine.
+      if (lenderNameKey(p.name) !== lenderNameKey(current.name)) await assertLenderNameFree(rt, p.name, id);
       const patch: Partial<NewLender> = {
         name: p.name,
         category: p.category,
