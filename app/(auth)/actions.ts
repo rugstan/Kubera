@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { auditQuietly } from "@/lib/auth/audit";
-import { clearSessionCookie, requestFingerprint, sessionForMutation, writeSessionCookie } from "@/lib/auth/dal";
+import { clearSessionCookie, requestFingerprint, requestRateKey, sessionForMutation, writeSessionCookie } from "@/lib/auth/dal";
 import { completeSignIn, emailKey, limited, readPendingLogin, setPendingLogin } from "@/lib/auth/flows";
 import { isAuthError } from "@/lib/auth/provider";
 import { authServices } from "@/lib/auth/server";
@@ -55,7 +55,7 @@ export async function signInWithPasswordAction(_prev: PasswordSignInState, formD
 
   const fp = await requestFingerprint();
   const idKey = emailKey(identifier);
-  if ((await limited(`auth:password:ip:${fp.ipHash ?? "unknown"}`, 10, 15 * MIN)) || (await limited(`auth:password:id:${idKey}`, 5, 15 * MIN))) {
+  if ((await limited(`auth:password:ip:${await requestRateKey()}`, 10, 15 * MIN)) || (await limited(`auth:password:id:${idKey}`, 5, 15 * MIN))) {
     return { ...keep, error: "rate_limited" };
   }
   const failed = (reason: "invalid_credentials" | "rate_limited" | "unavailable") =>
@@ -105,8 +105,7 @@ export async function sendResetCodeAction(formData: FormData): Promise<void> {
   const services = authServices();
   if (!services) redirect(back("unavailable"));
 
-  const { ipHash } = await requestFingerprint();
-  if ((await limited(`auth:send:ip:${ipHash ?? "unknown"}`, 10, 15 * MIN)) || (await limited(`auth:send:email:${emailKey(email)}`, 5, 15 * MIN))) {
+  if ((await limited(`auth:send:ip:${await requestRateKey()}`, 10, 15 * MIN)) || (await limited(`auth:send:email:${emailKey(email)}`, 5, 15 * MIN))) {
     redirect(back("rate_limited"));
   }
 
@@ -148,8 +147,7 @@ export async function confirmLinkAction(formData: FormData): Promise<void> {
   if (!/^[A-Za-z0-9_-]{16,200}$/.test(tokenHash)) redirect("/login/reset?error=link");
   const services = authServices();
   if (!services) redirect("/login/reset?error=unavailable");
-  const { ipHash } = await requestFingerprint();
-  if (await limited(`auth:link:ip:${ipHash ?? "unknown"}`, 20, 15 * MIN)) redirect("/login/reset?error=rate_limited");
+  if (await limited(`auth:link:ip:${await requestRateKey()}`, 20, 15 * MIN)) redirect("/login/reset?error=rate_limited");
 
   let destination: string;
   try {

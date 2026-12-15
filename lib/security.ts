@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import { NextResponse } from "next/server";
 import { rateLimiter, type RateLimitRule } from "@/lib/ratelimit";
 import { TURNSTILE_HEADER, turnstileVerifier, type TurnstileAction } from "@/lib/turnstile";
@@ -17,6 +18,38 @@ export function clientIp(req: Request): string {
 export function hashIp(ip: string): string {
   const salt = process.env.IP_HASH_SALT || process.env.LEAD_TOKEN_SECRET || "corin";
   return createHash("sha256").update(`${salt}:${ip}`).digest("hex").slice(0, 32);
+}
+
+/**
+ * The part of a client address a per-address rate limit should key on. An
+ * IPv6 client usually controls a whole /64 and can use a new address for every
+ * request, so IPv6 addresses collapse to their /64 ("2001:db8:1:2::/64").
+ * IPv4 (and IPv4-mapped IPv6) addresses stay whole. Anything else is returned
+ * trimmed, unchanged.
+ */
+export function ipRateBucket(raw: string): string {
+  let ip = raw.trim().toLowerCase();
+  if (ip.startsWith("[") && ip.includes("]")) ip = ip.slice(1, ip.indexOf("]"));
+  const zone = ip.indexOf("%");
+  if (zone >= 0) ip = ip.slice(0, zone);
+  const version = isIP(ip);
+  if (version !== 6) return version === 4 ? ip : raw.trim();
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(ip);
+  if (mapped) return mapped[1]!;
+  const groups = (part: string) => {
+    const g = part ? part.split(":") : [];
+    // An embedded IPv4 address fills the last two groups.
+    if (g.length && g[g.length - 1]!.includes(".")) g.splice(g.length - 1, 1, "0", "0");
+    return g;
+  };
+  const [head = "", tail] = ip.split("::");
+  const h = groups(head);
+  const t = tail === undefined ? [] : groups(tail);
+  const all = tail === undefined ? h : [...h, ...Array<string>(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
+  return `${all
+    .slice(0, 4)
+    .map((g) => parseInt(g, 16).toString(16))
+    .join(":")}::/64`;
 }
 
 // --- Origin allowlist --------------------------------------------------------

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 const jar = new Map<string, string>();
+let clientIp = "203.0.113.9";
 vi.mock("next/headers", () => ({
   cookies: async () => ({
     get: (name: string) => (jar.has(name) ? { name, value: jar.get(name)! } : undefined),
@@ -16,7 +17,7 @@ vi.mock("next/headers", () => ({
       else jar.set(name, value);
     },
   }),
-  headers: async () => new Headers({ "x-forwarded-for": "203.0.113.9", "user-agent": "vitest" }),
+  headers: async () => new Headers({ "x-forwarded-for": clientIp, "user-agent": "vitest" }),
 }));
 vi.mock("next/server", () => ({ connection: async () => undefined }));
 
@@ -91,6 +92,7 @@ const failures = () => audit.events.filter((e) => e.action === "auth.sign_in_fai
 
 beforeEach(() => {
   jar.clear();
+  clientIp = "203.0.113.9";
   provider = new FakeAuthProvider();
   audit = new MemoryAuditSink();
   useServices(new MemoryDirectory());
@@ -180,6 +182,17 @@ describe("signInWithPasswordAction", () => {
   it("limits attempts per address: the eleventh try in 15 minutes is refused", async () => {
     for (let i = 0; i < 10; i++) expect((await signIn(`guess${i}@corin.test`, "wrong horse battery")).error).toBe("invalid");
     expect((await signIn("pat@corin.test", PASSWORD)).error).toBe("rate_limited");
+  });
+
+  it("keys the per-address limit on an IPv6 client's /64, so rotating addresses inside it does not help", async () => {
+    for (let i = 0; i < 10; i++) {
+      clientIp = `2001:db8:1:2::${(i + 1).toString(16)}`;
+      expect((await signIn(`guess${i}@corin.test`, "wrong horse battery")).error).toBe("invalid");
+    }
+    clientIp = "2001:db8:1:2:ffff:ffff:ffff:ffff";
+    expect((await signIn("pat@corin.test", PASSWORD)).error).toBe("rate_limited");
+    clientIp = "2001:db8:9:9::1";
+    expect(await redirectOf(signIn("pat@corin.test", PASSWORD))).toBe("/mfa?next=%2Fpipeline");
   });
 
   it("maps a provider rate limit and an outage to their own messages", async () => {

@@ -3,7 +3,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { cache } from "react";
-import { hashIp } from "@/lib/security";
+import { hashIp, ipRateBucket } from "@/lib/security";
 import { evaluateStaffAccess, toPrincipal, type AccessDecision } from "./policy";
 import { authServices, sessionSigningKey, type AuthServices } from "./server";
 import {
@@ -194,10 +194,26 @@ export async function sessionForMutation(): Promise<
 }
 
 /** Client fingerprint for audit rows: salted IP hash and the user agent. */
+async function clientIp(): Promise<string> {
+  const h = await headers();
+  return h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || "";
+}
+
 export async function requestFingerprint(): Promise<{ ipHash?: string; userAgent?: string }> {
   const h = await headers();
-  const ip = h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || "";
+  const ip = await clientIp();
   return { ipHash: ip ? hashIp(ip) : undefined, userAgent: h.get("user-agent")?.slice(0, 512) || undefined };
+}
+
+/**
+ * Key for per-address rate limits: the hashed IPv4 address, or the hashed /64
+ * of an IPv6 one (a single client usually holds a whole /64, so keying on the
+ * full address would let it rotate past the limit). Audit rows keep the full
+ * address hash from requestFingerprint.
+ */
+export async function requestRateKey(): Promise<string> {
+  const ip = await clientIp();
+  return ip ? hashIp(ipRateBucket(ip)) : "unknown";
 }
 
 // --- Step-up (sensitive approvals) ------------------------------------------------

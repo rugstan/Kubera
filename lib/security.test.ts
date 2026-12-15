@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-const { allowedOrigins, guardPost, hashIp, isAllowedOrigin, isJsonContentType } = await import("./security");
+const { allowedOrigins, guardPost, hashIp, ipRateBucket, isAllowedOrigin, isJsonContentType } = await import("./security");
 const { MemoryRateLimiter, setRateLimiter } = await import("./ratelimit");
 const { FakeTurnstileVerifier } = await import("./turnstile/fake");
 const { setTurnstileVerifier } = await import("./turnstile");
@@ -131,5 +131,25 @@ describe("guardPost", () => {
     setTurnstileVerifier(null);
     const r = await guardPost(post(ok), opts);
     expect(r.ok).toBe(true);
+  });
+});
+
+describe("ipRateBucket: per-address rate limits key IPv6 clients by their /64", () => {
+  it("keeps IPv4 addresses as they are, including IPv4-mapped IPv6", () => {
+    expect(ipRateBucket("203.0.113.9")).toBe("203.0.113.9");
+    expect(ipRateBucket(" 203.0.113.9 ")).toBe("203.0.113.9");
+    expect(ipRateBucket("::ffff:203.0.113.9")).toBe("203.0.113.9");
+  });
+
+  it("puts every address in one /64 in the same bucket, and other /64s in their own", () => {
+    const same = ["2001:db8:1:2::1", "2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:0DB8:0001:0002:ffff:ffff:ffff:ffff", "[2001:db8:1:2::9]", "2001:db8:1:2::5%eth0", "2001:db8:1:2:0:0:1.2.3.4"];
+    expect(new Set(same.map(ipRateBucket))).toEqual(new Set(["2001:db8:1:2::/64"]));
+    expect(ipRateBucket("2001:db8:1:3::1")).toBe("2001:db8:1:3::/64");
+    expect(ipRateBucket("2001:db8::1")).toBe("2001:db8:0:0::/64");
+    expect(ipRateBucket("::1")).toBe("0:0:0:0::/64");
+  });
+
+  it("leaves anything that is not an IP address alone", () => {
+    expect(ipRateBucket("unknown")).toBe("unknown");
   });
 });
