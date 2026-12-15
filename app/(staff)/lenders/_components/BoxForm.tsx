@@ -2,6 +2,7 @@
 
 import { Field, Select, Submit } from "@/app/(staff)/deals/ui";
 import { ASSET_CLASS_LABELS, assetClasses, lienPositions, recourseKinds, type CreditBox } from "@/lib/agents/lenders/types";
+import type { BoxDefaults } from "@/lib/deals/lender-hub";
 import { DEAL_PROGRAM_LABELS, dealPrograms, type LenderOption } from "@/lib/deals/types";
 import { saveBoxAction } from "../actions";
 
@@ -22,7 +23,13 @@ function Checks({ legend, name, options, selected }: { legend: string; name: str
   );
 }
 
-export function BoxForm({ box, lenders }: { box: CreditBox | null; lenders: LenderOption[] }) {
+/**
+ * `defaults` prefills a new box opened from a lender page (lib/deals/lender-hub.ts
+ * boxDefaultsFromLender): only starting values, the box is saved pending review
+ * like any other. `back="lender"` returns to that lender's page after saving.
+ */
+export function BoxForm({ box, lenders, defaults, back }: { box: CreditBox | null; lenders: LenderOption[]; defaults?: BoxDefaults | null; back?: "lender" }) {
+  const start = box ?? defaults ?? null;
   return (
     <form action={saveBoxAction} className="grid gap-4 sm:grid-cols-2">
       {box ? (
@@ -31,19 +38,20 @@ export function BoxForm({ box, lenders }: { box: CreditBox | null; lenders: Lend
           <input name="recordVersion" type="hidden" value={box.recordVersion} />
         </>
       ) : null}
+      {back ? <input name="back" type="hidden" value={back} /> : null}
       <Field defaultValue={box?.label} label="Label" name="label" placeholder="e.g. HUD 232 — West" required />
       <Select
-        defaultValue={box?.lenderId ?? ""}
+        defaultValue={start?.lenderId ?? ""}
         label="Panel lender"
         name="lenderId"
         options={[{ value: "", label: box ? "Not linked yet" : "Choose a lender" }, ...lenders.map((l) => ({ value: l.id, label: `${l.name}${l.active ? "" : " (inactive)"}` }))]}
       />
-      <Checks legend="Programs" name="programs" options={dealPrograms.map((p) => ({ value: p, label: DEAL_PROGRAM_LABELS[p] }))} selected={box?.programs ?? []} />
+      <Checks legend="Programs" name="programs" options={dealPrograms.map((p) => ({ value: p, label: DEAL_PROGRAM_LABELS[p] }))} selected={start?.programs ?? []} />
       <Checks legend="Asset classes (none = any)" name="assetClasses" options={assetClasses.map((a) => ({ value: a, label: ASSET_CLASS_LABELS[a] }))} selected={box?.assetClasses ?? []} />
-      <Field defaultValue={box?.states.join(", ")} hint="Two-letter codes, comma separated; empty = nationwide." label="States" name="states" placeholder="CA, NV, AZ" />
+      <Field defaultValue={start?.states.join(", ")} hint="Two-letter codes, comma separated; empty = nationwide." label="States" name="states" placeholder="CA, NV, AZ" />
       <Select defaultValue={box?.recourse ?? ""} label="Recourse" name="recourse" options={[{ value: "", label: "Not recorded" }, ...recourseKinds.map((r) => ({ value: r, label: r.replace("_", "-") }))]} />
-      <Field defaultValue={dollars(box?.minLoanCents)} label="Minimum loan (USD)" name="minLoan" placeholder="2,000,000" />
-      <Field defaultValue={dollars(box?.maxLoanCents)} label="Maximum loan (USD)" name="maxLoan" placeholder="40,000,000" />
+      <Field defaultValue={dollars(start?.minLoanCents)} label="Minimum loan (USD)" name="minLoan" placeholder="2,000,000" />
+      <Field defaultValue={dollars(start?.maxLoanCents)} label="Maximum loan (USD)" name="maxLoan" placeholder="40,000,000" />
       <Field defaultValue={box?.maxLtvPct} label="Max LTV (%)" name="maxLtvPct" step="any" type="number" />
       <Field defaultValue={box?.maxLtcPct} label="Max LTC (%)" name="maxLtcPct" step="any" type="number" />
       <Field defaultValue={box?.minDscr} label="Min DSCR (x)" name="minDscr" step="any" type="number" />
@@ -56,7 +64,7 @@ export function BoxForm({ box, lenders }: { box: CreditBox | null; lenders: Lend
       <Field defaultValue={box?.rateMinPct} label="Indicative rate from (%)" name="rateMinPct" step="any" type="number" />
       <Field defaultValue={box?.rateMaxPct} label="Indicative rate to (%)" name="rateMaxPct" step="any" type="number" />
       <Field defaultValue={box?.originationFeePct} label="Typical origination (%)" name="originationFeePct" step="any" type="number" />
-      <Field defaultValue={box?.brokerCompensationPct} hint="As the lender states it; the signed fee agreement lives on the lender panel." label="Broker compensation paid (%)" name="brokerCompensationPct" step="any" type="number" />
+      <Field defaultValue={box?.brokerCompensationPct} hint="As the lender states it; the signed fee agreement lives in the lender's lending profile." label="Broker compensation paid (%)" name="brokerCompensationPct" step="any" type="number" />
       <Field defaultValue={box?.franchiseRequirements} label="Franchise / flag requirements" name="franchiseRequirements" />
       <label className="block sm:col-span-2">
         <span className="field-label">Notes</span>

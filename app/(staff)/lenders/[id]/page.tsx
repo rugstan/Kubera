@@ -35,7 +35,7 @@ import { RevealAccount } from "./RevealAccount";
 export const metadata: Metadata = { title: "Lender" };
 
 type Params = Promise<{ id: string }>;
-type Search = Promise<{ notice?: string; error?: string }>;
+type Search = Promise<{ notice?: string; error?: string; at?: string }>;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -207,6 +207,7 @@ async function LenderData({ params, searchParams }: { params: Params; searchPara
   const incomplete = !lender.mainPhone || !lender.contactEmail || !lender.websiteUrl;
   const appetite = lenderStaleness(lender, rt.now());
   const goLive = lenderGoLive(lender, boxes ?? [], rt.now());
+  const boxFlash = sp.at === "credit-boxes" && boxes !== null;
 
   return (
     <>
@@ -234,7 +235,8 @@ async function LenderData({ params, searchParams }: { params: Params; searchPara
           </div>
         ) : null}
       </div>
-      <Flash error={sp.error} notice={sp.notice} />
+      {/* A box saved from this page returns with at=credit-boxes: its notice shows in that section, where the page lands. */}
+      {boxFlash ? null : <Flash error={sp.error} notice={sp.notice} />}
       <nav aria-label="On this page" className="-mt-2">
         <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
           {JUMP.map((j) => (
@@ -335,7 +337,7 @@ async function LenderData({ params, searchParams }: { params: Params; searchPara
         ) : null}
       </Section>
 
-      <LenderBoxes boxes={boxes} lender={lender} now={rt.now()} write={write} />
+      <LenderBoxes boxes={boxes} flash={boxFlash ? { notice: sp.notice, error: sp.error } : undefined} lender={lender} now={rt.now()} write={write} />
 
       <Section id="contact-info" title="Contact info">
         <dl className="grid gap-4 sm:grid-cols-2">

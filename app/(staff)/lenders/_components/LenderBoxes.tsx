@@ -5,7 +5,7 @@
 // profile disagree (lib/deals/lender-hub.ts profileBoxConflicts).
 
 import Link from "next/link";
-import { Badge, Section, Table, money, when } from "@/app/(staff)/deals/ui";
+import { Badge, Flash, Section, Table, money, when } from "@/app/(staff)/deals/ui";
 import { boxStaleness } from "@/lib/agents/lenders/credit-box";
 import type { CreditBox } from "@/lib/agents/lenders/types";
 import { profileBoxConflicts } from "@/lib/deals/lender-hub";
@@ -33,7 +33,8 @@ export function Conflicts({ items, id, title = "Where the credit boxes and the l
 }
 
 /** `boxes` is null when lender matching is not configured on this server; the rest of the lender page still works. */
-export function LenderBoxes({ lender, boxes, write, now }: { lender: LenderPanelEntry; boxes: CreditBox[] | null; write: boolean; now: Date }) {
+/** `flash`: the notice or error of a box saved from this lender's page, shown here (the redirect lands on #credit-boxes). */
+export function LenderBoxes({ lender, boxes, write, now, flash }: { lender: LenderPanelEntry; boxes: CreditBox[] | null; write: boolean; now: Date; flash?: { notice?: string; error?: string } }) {
   const addHref = `/lenders/boxes/new?lender=${lender.id}`;
   if (boxes === null) {
     return (
@@ -50,6 +51,11 @@ export function LenderBoxes({ lender, boxes, write, now }: { lender: LenderPanel
       id="credit-boxes"
       title="Credit boxes"
     >
+      {flash ? (
+        <div className="mb-4">
+          <Flash error={flash.error} notice={flash.notice} />
+        </div>
+      ) : null}
       {boxes.length ? (
         <Table
           empty="No credit boxes yet."
