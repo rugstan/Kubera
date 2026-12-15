@@ -175,6 +175,8 @@ test("the emailed code resets a password: code, TOTP, then the security page and
   await page.goto(`${base}/pipeline`);
   await expect(page).toHaveURL(/\/settings\/security\?setup=1/);
   await expect(page.getByRole("table", { name: /Deal pipeline/ })).toHaveCount(0);
+  // Hydrated: the password field takes focus on arrival (typing before that would race it).
+  await expect(page.getByLabel("New password")).toBeFocused();
 
   await page.getByRole("textbox", { name: "Username", exact: true }).fill(username);
   await page.getByRole("button", { name: "Save username" }).click();

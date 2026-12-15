@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useRef } from "react";
+import { useActionState, useEffect, useLayoutEffect, useRef } from "react";
 import { useFormStatus } from "react-dom";
 import { PasswordField } from "@/components/security/PasswordField";
 import { PASSWORD_HINTS } from "@/lib/auth/password-policy";
@@ -49,8 +49,15 @@ export function PasswordForm({ email, focus }: { email: string; focus: boolean }
   const [state, action] = useActionState<PasswordState, FormData>(savePasswordAction, {});
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (focus || state.error) input.current?.focus();
-  }, [focus, state]);
+    // On arrival from the emailed code, start in the password field, unless
+    // the person has already clicked or typed somewhere else on the page.
+    const active = document.activeElement;
+    if (focus && (!active || active === document.body)) input.current?.focus();
+  }, [focus]);
+  useLayoutEffect(() => {
+    // After a refusal, back to the field (before the alert paints, so focus never moves under someone's typing).
+    if (state.error) input.current?.focus();
+  }, [state]);
   const error = state.error ? (PASSWORD_ERRORS[state.error] ?? SHARED.failed) : null;
 
   return (
@@ -118,7 +125,7 @@ export function PasswordForm({ email, focus }: { email: string; focus: boolean }
 export function UsernameForm({ current }: { current: string | null }) {
   const [state, action] = useActionState<UsernameState, FormData>(saveUsernameAction, {});
   const input = useRef<HTMLInputElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (state.error) input.current?.focus();
   }, [state]);
   const error = state.error ? (USERNAME_ERRORS[state.error] ?? SHARED.failed) : null;

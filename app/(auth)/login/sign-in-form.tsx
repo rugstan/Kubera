@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useRef } from "react";
+import { useActionState, useLayoutEffect, useRef } from "react";
 import { PasswordField } from "@/components/security/PasswordField";
 import { signInWithPasswordAction, type PasswordSignInState } from "../actions";
 import { PendingButton } from "../pending-button";
@@ -16,8 +16,9 @@ const MESSAGES: Record<NonNullable<PasswordSignInState["error"]>, string> = {
 export function PasswordSignInForm({ next, disabled, providerMode }: { next: string; disabled: boolean; providerMode: string }) {
   const [state, action] = useActionState<PasswordSignInState, FormData>(signInWithPasswordAction, {});
   const password = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    // After a failed attempt the password is cleared and focused for another try.
+  useLayoutEffect(() => {
+    // After a failed attempt the password is cleared and focused for another try
+    // (before the error paints, so focus never moves under someone's typing).
     if (state.error) password.current?.focus();
   }, [state]);
   const error = state.error ? MESSAGES[state.error] : null;
