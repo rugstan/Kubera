@@ -121,6 +121,9 @@ describe("parseLoanDescription", () => {
     expect(read("DSCR 7.5").set).toEqual({});
     // A coverage figure next to "LTV" with no percent sign is not an LTV.
     expect(read("DSCR 1.25 LTV").set).toEqual({ dscr: 1.25 });
+    // A fraction is not a percent.
+    expect(read("LTV 0.65, $3M bridge").set).toEqual({ program: "PRIVATE_BRIDGE", loanAmountCents: $(3_000_000) });
+    expect(read("debt yield of 0.09").set).toEqual({});
   });
 
   it.each([
@@ -220,6 +223,16 @@ describe("sanitizeIntake", () => {
     expect(bad).toEqual(emptyIntake());
     expect(sanitizeIntake({ loanAmountCents: $(2_000_000_001) }).loanAmountCents).toBeNull();
     expect(sanitizeIntake({ loanAmountCents: Number.NaN, ltvPct: Number.POSITIVE_INFINITY, targetCloseDays: 0 })).toEqual(emptyIntake());
+  });
+
+  it("refuses a fraction where a percent belongs, and keeps realistic floors", () => {
+    // 0.7 is not a 0.7% LTV: it is refused, not converted.
+    expect(sanitizeIntake({ ltvPct: 0.7, ltcPct: 0.8, debtYieldPct: 0.09 })).toEqual(emptyIntake());
+    expect(sanitizeIntake({ ltvPct: 1, ltcPct: 1, debtYieldPct: 1 })).toEqual(emptyIntake());
+    expect(sanitizeIntake({ ltvPct: 4.99, ltcPct: 4.99 })).toEqual(emptyIntake());
+    expect(sanitizeIntake({ ltvPct: 5, ltcPct: 5, debtYieldPct: 1.01 })).toMatchObject({ ltvPct: 5, ltcPct: 5, debtYieldPct: 1.01 });
+    // DSCR is a multiple: 0.9x is a real (weak) coverage.
+    expect(sanitizeIntake({ dscr: 0.9 }).dscr).toBe(0.9);
   });
 });
 

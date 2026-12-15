@@ -219,7 +219,13 @@ describe("lenderAssistantAction", () => {
 
   it("flags a typed value out of range and leaves it out of the match", async () => {
     const s = await actions.lenderAssistantAction(view.INITIAL_ASSISTANT_STATE, form({ intent: "update", program: "PRIVATE_BRIDGE", ltvPct: "140" }));
-    expect(s.result?.fieldErrors.ltvPct).toMatch(/at most 100%/);
+    expect(s.result?.fieldErrors.ltvPct).toBe("LTV must be between 5 and 100%.");
+    expect(s.result?.profile.ltvPct).toBeNull();
+  });
+
+  it("asks for a percent when a fraction is typed, and leaves it out of the match", async () => {
+    const s = await actions.lenderAssistantAction(view.INITIAL_ASSISTANT_STATE, form({ intent: "update", program: "PRIVATE_BRIDGE", ltvPct: "0.75" }));
+    expect(s.result?.fieldErrors.ltvPct).toBe("Enter a percent, like 70 (not 0.70).");
     expect(s.result?.profile.ltvPct).toBeNull();
   });
 

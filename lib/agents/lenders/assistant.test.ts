@@ -75,6 +75,12 @@ describe("runAssistant: read", () => {
     expect(result.profile).toMatchObject({ ltvPct: 70, program: "PRIVATE_BRIDGE" });
   });
 
+  it("never lets an AI fraction replace the percent the text states", async () => {
+    const { gateway } = aiGateway({ ...AI_ANSWER, ltvPct: 0.7, debtYieldPct: 0.09 });
+    const { result } = await runAssistant({ mode: "read", description: "$4.2M bridge in Phoenix, 70% LTV, 9% debt yield" }, deps({ gateway }));
+    expect(result.profile).toMatchObject({ ltvPct: 70, debtYieldPct: 9 });
+  });
+
   it("falls back to the rules on a refusal, quietly", async () => {
     const anthropic = new FakeModelProvider("anthropic", { stopReason: "refusal", text: "" });
     const { result, aiFallback } = await runAssistant({ mode: "read", description: BRIEF }, deps({ gateway: createGateway({ providers: { anthropic }, tracer: new MemoryTracer() }) }));
@@ -187,7 +193,14 @@ describe("the understood form", () => {
     const { profile, fieldErrors } = intakeFromForm(form({ program: "NOPE", loanAmount: "lots", ltvPct: "140", dscr: "-1", targetCloseDays: "0", propertyState: "ZZ" }));
     expect(profile).toEqual(emptyIntake());
     expect(Object.keys(fieldErrors).sort()).toEqual(["dscr", "loanAmountCents", "ltvPct", "targetCloseDays"]);
-    expect(fieldErrors.ltvPct).toMatch(/at most 100%/);
+    expect(fieldErrors.ltvPct).toBe("LTV must be between 5 and 100%.");
+  });
+
+  it("asks for a percent when a fraction is typed", () => {
+    const { profile, fieldErrors } = intakeFromForm(form({ ltvPct: "0.75", ltcPct: ".8", debtYieldPct: "0.09", dscr: "0.95" }));
+    expect(profile).toEqual({ ...emptyIntake(), dscr: 0.95 });
+    expect(fieldErrors).toEqual({ ltvPct: "Enter a percent, like 70 (not 0.70).", ltcPct: "Enter a percent, like 70 (not 0.70).", debtYieldPct: "Enter a percent, like 9 (not 0.09)." });
+    expect(intakeFromForm(form({ ltvPct: "3" })).fieldErrors.ltvPct).toBe("LTV must be between 5 and 100%.");
   });
 
   it("parses dollar shorthand", () => {

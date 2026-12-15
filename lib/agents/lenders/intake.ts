@@ -68,8 +68,19 @@ export function emptyIntake(): IntakeProfile {
 /** Loan amounts the assistant accepts: $50k to $2B, in cents. */
 export const LOAN_AMOUNT_RANGE_CENTS: readonly [number, number] = [5_000_000, 200_000_000_000];
 export const CLOSE_DAYS_RANGE: readonly [number, number] = [1, 730];
-/** Exclusive minimum 0, inclusive maximum. */
-export const PERCENT_MAX = { ltvPct: 100, ltcPct: 100, debtYieldPct: 50, dscr: 5 } as const;
+/**
+ * Plausible ranges, maximum inclusive. A leverage ratio under 5% or a debt
+ * yield of 1% or less is almost always a fraction typed or read as a percent
+ * (0.70 for 70%), so it is refused rather than tested or converted. DSCR is a
+ * multiple, so anything above 0 counts.
+ */
+export const RATIO_RANGES = {
+  ltvPct: { min: 5, minInclusive: true, max: 100 },
+  ltcPct: { min: 5, minInclusive: true, max: 100 },
+  debtYieldPct: { min: 1, minInclusive: false, max: 50 },
+  dscr: { min: 0, minInclusive: false, max: 5 },
+} as const;
+export type RatioField = keyof typeof RATIO_RANGES;
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -80,9 +91,11 @@ export function validAmountCents(v: unknown): number | null {
   return c >= LOAN_AMOUNT_RANGE_CENTS[0] && c <= LOAN_AMOUNT_RANGE_CENTS[1] ? c : null;
 }
 
-export function validRatio(field: keyof typeof PERCENT_MAX, v: unknown): number | null {
+export function validRatio(field: RatioField, v: unknown): number | null {
   if (!finite(v)) return null;
-  return v > 0 && v <= PERCENT_MAX[field] ? round2(v) : null;
+  const r = RATIO_RANGES[field];
+  const aboveMin = r.minInclusive ? v >= r.min : v > r.min;
+  return aboveMin && v <= r.max ? round2(v) : null;
 }
 
 export function validCloseDays(v: unknown): number | null {

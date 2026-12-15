@@ -94,6 +94,11 @@ describe("validateAiIntake", () => {
     expect(validateAiIntake(answer({ loanAmount: 3_000_000_000 }))?.profile.loanAmountCents).toBeNull();
   });
 
+  it("refuses a fraction where a percent belongs (0.7 is not a 0.7% LTV)", () => {
+    const v = validateAiIntake(answer({ ltvPct: 0.7, ltcPct: 0.75, debtYieldPct: 0.09 }));
+    expect(v?.profile).toMatchObject({ ltvPct: null, ltcPct: null, debtYieldPct: null, dscr: 1.25 });
+  });
+
   it("drops an unknown program, asset class, lien or state", () => {
     const v = validateAiIntake(answer({ program: "CMBS_CONDUIT", assetClass: "DATA_CENTER", lienPosition: "third", propertyState: "ZZ" }));
     expect(v?.profile).toMatchObject({ program: null, assetClass: null, lienPosition: null, propertyState: null, ltvPct: 70 });

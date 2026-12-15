@@ -117,11 +117,12 @@ export function matchView(m: MatchResult): MatchView {
 // ---------------------------------------------------------------------------
 // The "What I understood" form
 
-const PERCENT_FIELDS = [
-  ["ltvPct", "LTV must be more than 0 and at most 100%."],
-  ["ltcPct", "LTC must be more than 0 and at most 100%."],
-  ["dscr", "DSCR must be more than 0 and at most 5x."],
-  ["debtYieldPct", "Debt yield must be more than 0 and at most 50%."],
+/** Each ratio field, its range message, and (for percents) the message for a fraction such as 0.70. */
+const RATIO_FIELDS = [
+  ["ltvPct", "LTV must be between 5 and 100%.", "Enter a percent, like 70 (not 0.70)."],
+  ["ltcPct", "LTC must be between 5 and 100%.", "Enter a percent, like 70 (not 0.70)."],
+  ["dscr", "DSCR must be more than 0 and at most 5x.", null],
+  ["debtYieldPct", "Debt yield must be more than 1 and at most 50%.", "Enter a percent, like 9 (not 0.09)."],
 ] as const;
 
 const AMOUNT = /^\$?\s*(\d[\d,]*(?:\.\d+)?|\.\d+)\s*(k|m|mm|million|b|bn|billion)?$/i;
@@ -158,7 +159,7 @@ export function intakeFromForm(get: (name: string) => string | null): { profile:
     const dollars = parseDollars(amount);
     raw.loanAmountCents = Number.isFinite(dollars) ? Math.round(dollars * 100) : null;
   }
-  for (const [field] of PERCENT_FIELDS) {
+  for (const [field] of RATIO_FIELDS) {
     const v = (get(field) ?? "").trim();
     if (v) raw[field] = parseNumber(v);
   }
@@ -167,7 +168,11 @@ export function intakeFromForm(get: (name: string) => string | null): { profile:
 
   const profile = sanitizeIntake(raw);
   if (amount && profile.loanAmountCents === null) errors.loanAmountCents = "Enter a loan amount between $50,000 and $2 billion.";
-  for (const [field, message] of PERCENT_FIELDS) if ((get(field) ?? "").trim() && profile[field] === null) errors[field] = message;
+  for (const [field, range, fraction] of RATIO_FIELDS) {
+    if (!(get(field) ?? "").trim() || profile[field] !== null) continue;
+    const typed = raw[field];
+    errors[field] = fraction && typeof typed === "number" && typed > 0 && typed <= 1 ? fraction : range;
+  }
   if (days && profile.targetCloseDays === null) errors.targetCloseDays = "Days to close must be between 1 and 730.";
   return { profile, fieldErrors: errors };
 }
