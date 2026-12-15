@@ -85,7 +85,9 @@ export type PasswordState = {
 export async function savePasswordAction(_prev: PasswordState, formData: FormData): Promise<PasswordState> {
   const rawPassword = formData.get("password");
   const rawCode = formData.get("code");
-  const password = typeof rawPassword === "string" ? rawPassword : "";
+  // NFC, so the same characters typed on another keyboard or device (which
+  // may send a decomposed form) match at sign-in, which normalizes the same way.
+  const password = (typeof rawPassword === "string" ? rawPassword : "").normalize("NFC");
   const code = typeof rawCode === "string" ? rawCode.trim() : "";
 
   const auth = await staffForMutation({ allowPasswordSetup: true });
@@ -94,12 +96,13 @@ export async function savePasswordAction(_prev: PasswordState, formData: FormDat
   const setup = auth.ctx.passwordSetup === true;
 
   if (password.length > PASSWORD_MAX_CHARS) return { error: "policy", messages: [PASSWORD_PROBLEM_MESSAGES.too_long] };
-  let username: string | null = null;
+  let username: string | null;
   try {
     username = (await services.directory.usernameOf(principal.userId)).username;
   } catch (err) {
-    // The username rule is skipped rather than blocking a password change.
+    // Without the username the policy cannot be checked in full: refuse rather than skip the rule.
     console.error("[settings/security] could not read the username:", err instanceof Error ? err.message : err);
+    return { error: "unavailable" };
   }
   const check = checkPassword(password, { username, email: principal.email });
   if (!check.ok) return { error: "policy", messages: check.messages };

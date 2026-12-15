@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DEMO_PASSWORD } from "./demo";
 import { PASSWORD_HINTS, PASSWORD_MAX_BYTES, PASSWORD_MIN_BYTES, PASSWORD_PROBLEM_MESSAGES, checkPassword, utf8Bytes } from "./password-policy";
 
 const problems = (password: string, account?: Parameters<typeof checkPassword>[1]) => {
@@ -32,6 +33,11 @@ describe("checkPassword", () => {
     expect(problems("aaaaaaaaaaaaaa")).toEqual(["repeated"]);
     expect(problems("            ")).toEqual(["repeated"]);
     expect(problems("🙂🙂🙂🙂")).toEqual(["repeated"]);
+  });
+
+  it("refuses the public demo password, so nobody can choose it for a real account", () => {
+    expect(problems(DEMO_PASSWORD)).toEqual(["common"]);
+    expect(problems(DEMO_PASSWORD.toUpperCase())).toEqual(["common"]);
   });
 
   it("refuses common passwords and common words dressed up with digits, symbols or letter swaps", () => {

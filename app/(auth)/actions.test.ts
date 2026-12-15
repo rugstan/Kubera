@@ -154,6 +154,12 @@ describe("signInWithPasswordAction", () => {
     expect(jar.has(SESSION_COOKIE)).toBe(false);
   });
 
+  it("compares passwords in Unicode NFC, whichever form the device typed", async () => {
+    const nfc = "caf\u00e9 ledger canyon 17";
+    addPerson("cafe@corin.test", ["broker"], { password: nfc });
+    expect(await redirectOf(signIn("cafe@corin.test", nfc.normalize("NFD")))).toBe("/mfa?next=%2Fpipeline");
+  });
+
   it("refuses empty fields and absurdly long passwords without calling the provider", async () => {
     const spy = vi.spyOn(provider, "signInWithPassword");
     expect((await signIn("", PASSWORD)).error).toBe("invalid");

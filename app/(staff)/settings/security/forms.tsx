@@ -23,6 +23,7 @@ const PASSWORD_ERRORS: Record<string, string> = {
   no_factor: "Set up your authenticator app first, then choose a password.",
   same_password: "That is already your password. Choose a new one.",
   reauthentication_needed: "For your security, sign out and sign in again, then change your password.",
+  unavailable: "Your password could not be checked right now, so it was not saved. Try again shortly.",
 };
 
 const USERNAME_ERRORS: Record<string, string> = {

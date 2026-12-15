@@ -38,6 +38,7 @@ const { PASSWORD_PROBLEM_MESSAGES } = await import("@/lib/auth/password-policy")
 const { setAuthServices, sessionSigningKey } = await import("@/lib/auth/server");
 const { SESSION_COOKIE, decodeSession, encodeSession, toStored } = await import("@/lib/auth/session");
 const { totp } = await import("@/lib/auth/totp");
+const { requireStaff } = await import("@/lib/auth/dal");
 const { setRateLimiter, MemoryRateLimiter } = await import("@/lib/ratelimit");
 
 const SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
@@ -145,6 +146,31 @@ describe("savePasswordAction", () => {
     expect(stored()).not.toBeNull();
     expect(stored()?.passwordSetup).toBeUndefined();
     expect(audit.events.find((e) => e.action === "auth.password_changed")?.detail).toEqual({ via: "email_code" });
+  });
+
+  it("after a password-setup session saves a password, the staff pages open", async () => {
+    await signIn({ passwordSetup: true });
+    await expect(requireStaff("/pipeline")).rejects.toMatchObject({ to: expect.stringMatching(/^\/settings\/security/) });
+    expect(await savePassword(NEW)).toEqual({ redirect: "/settings/security?saved=password" });
+    const ctx = await requireStaff("/pipeline");
+    expect(ctx.principal.userId).toBe(userId);
+    expect(ctx.passwordSetup).toBeFalsy();
+  });
+
+  it("refuses as unavailable when the username cannot be read, rather than skipping the username rule", async () => {
+    await signIn();
+    vi.spyOn(directory, "usernameOf").mockRejectedValueOnce(new Error("db down"));
+    expect(await savePassword("Pat.Lee-is-my-name")).toEqual({ error: "unavailable" });
+    expect(await canSignInWith(OLD)).toBe(true);
+  });
+
+  it("stores the password in Unicode NFC, so the same characters typed on another device sign in", async () => {
+    await signIn();
+    const nfd = "cafe\u0301 ledger canyon 17";
+    const nfc = nfd.normalize("NFC");
+    expect(nfc).not.toBe(nfd);
+    expect(await savePassword(nfd)).toEqual({ redirect: "/settings/security?saved=password" });
+    expect(await canSignInWith(nfc)).toBe(true);
   });
 
   it("refuses a password the policy rejects, in plain English, before checking the code", async () => {

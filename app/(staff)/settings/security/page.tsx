@@ -54,7 +54,7 @@ async function Security({ searchParams }: { searchParams: SearchParams }) {
       ) : null}
       {saved === "password" && !setup ? (
         <p role="status" className="notice-success rounded-xl px-4 py-3 text-[14px]">
-          Your password is saved. Next time, sign in with your {username.username ? "username or email" : "email"} and this password.{" "}
+          Your password is saved. Next time, sign in with your {username !== "unavailable" && username.username ? "username or email" : "email"} and this password.{" "}
           <Link href="/pipeline" className="underline underline-offset-2">
             Go to the pipeline
           </Link>
@@ -83,7 +83,12 @@ async function Security({ searchParams }: { searchParams: SearchParams }) {
         <h2 id="username-title" className="text-[18px] font-semibold text-ink">
           Username
         </h2>
-        {username.supported ? (
+        {username === "unavailable" ? (
+          <p role="status" className="mt-1 max-w-2xl text-[14px] text-titanium">
+            Your username cannot be shown right now. Reload the page in a minute. You can always sign in with your email,{" "}
+            <strong className="font-medium text-ink">{principal.email}</strong>.
+          </p>
+        ) : username.supported ? (
           <>
             <p className="mt-1 max-w-2xl text-[14px] text-titanium">
               {username.username ? (
@@ -118,12 +123,17 @@ async function Security({ searchParams }: { searchParams: SearchParams }) {
   );
 }
 
-async function usernameOf(directory: Directory, userId: string): Promise<UsernameLookup> {
+/**
+ * The username, or "unavailable" when the database could not be read. The
+ * directory itself answers `supported: false` (usernames not switched on
+ * yet) only when the column or lookup function is missing.
+ */
+async function usernameOf(directory: Directory, userId: string): Promise<UsernameLookup | "unavailable"> {
   try {
     return await directory.usernameOf(userId);
   } catch (err) {
     console.error("[settings/security] could not read the username:", err instanceof Error ? err.message : err);
-    return { supported: false, username: null };
+    return "unavailable";
   }
 }
 

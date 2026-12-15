@@ -116,6 +116,8 @@ const COMMON_PASSWORDS: ReadonlySet<string> = new Set([
   "corincommercial",
   "corin commercial",
   "kuberaloans123",
+  // The demo accounts' password (lib/auth/demo.ts), shown on the fake-auth sign-in page.
+  "harbor-lantern-demo-2026",
 ]);
 
 /**

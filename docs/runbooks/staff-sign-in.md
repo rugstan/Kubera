@@ -37,7 +37,7 @@ If no email arrives: GoTrue sends at most one code per address per minute and ha
 Every staff member can open it.
 
 - **Username** (optional; the email always works too): 3 to 32 characters, lower-case letters, numbers, dots, dashes or underscores, starting with a letter or number. Unique, and stored in lower case, so sign-in ignores case. Saved by the server with the service role; staff cannot change anyone else's.
-- **Password**: changing it needs a code from the authenticator app on the same form. The server enforces the policy (`lib/auth/password-policy.ts`): 12 to 72 bytes (accented letters and emoji count as two to four), not a common password, not one character repeated, and not containing the username or the part of the email before the @. Saving a new password signs the person out on their other devices.
+- **Password**: changing it needs a code from the authenticator app on the same form. The server enforces the policy (`lib/auth/password-policy.ts`): 12 to 72 bytes (accented letters and emoji count as two to four), not a common password (the public demo password included), not one character repeated, and not containing the username or the part of the email before the @. If the username cannot be read for that check, the password is not saved and the form asks the person to try again. Passwords are compared in Unicode NFC, so an accented letter typed on another device still matches. Saving a new password signs the person out on their other devices.
 - **Authenticator app**: shows that it is set up.
 
 ## Lost authenticator

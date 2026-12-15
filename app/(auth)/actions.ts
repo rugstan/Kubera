@@ -57,7 +57,8 @@ async function attemptPasswordSignIn(formData: FormData): Promise<PasswordSignIn
   const rawIdentifier = formData.get("identifier");
   const rawPassword = formData.get("password");
   const identifier = typeof rawIdentifier === "string" ? rawIdentifier.trim().slice(0, 200) : "";
-  const password = typeof rawPassword === "string" ? rawPassword : "";
+  // NFC, as passwords are when set (app/(staff)/settings/security/actions.ts).
+  const password = (typeof rawPassword === "string" ? rawPassword : "").normalize("NFC");
   const keep = { identifier };
 
   const services = authServices();
