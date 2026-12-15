@@ -62,7 +62,8 @@ Pushes to `main` deploy automatically when the repository variable `VPS_DEPLOY_O
 - Build-time public settings (`NEXT_PUBLIC_*`) go in the `CORIN_BUILD_ENV` secret.
 
 The service runs with `DEPLOY_ENV=production`, so the demo sign-in (`AUTH_PROVIDER=fake`) is refused. Staff
-sign-in needs Supabase.
+sign-in (username or email, password, then an authenticator code) needs Supabase; see
+`docs/runbooks/staff-sign-in.md` for the one-time server steps.
 
 ## Layout on the server
 
