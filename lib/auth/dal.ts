@@ -3,18 +3,20 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { cache } from "react";
-import { hashIp } from "@/lib/security";
+import { hashIp, ipRateBucket } from "@/lib/security";
 import { evaluateStaffAccess, toPrincipal, type AccessDecision } from "./policy";
 import { authServices, sessionSigningKey, type AuthServices } from "./server";
 import {
+  PASSWORD_SETUP_PATH,
   SESSION_COOKIE,
   cookieOptions,
   decodeSession,
   encodeSession,
+  isSecurityPath,
   remainingLifetime,
+  renewStored,
   sessionMaxAgeSeconds,
   sessionState,
-  toStored,
   type StoredSession,
 } from "./session";
 import { isStaffRole, type AuthSession, type Principal, type Profile, type Role, type StaffPrincipal } from "./types";
@@ -24,6 +26,10 @@ import { isStaffRole, type AuthSession, type Principal, type Profile, type Role,
 // server actions / route handlers call staffForMutation()/userForMutation()
 // (which return a result and may refresh the session cookie). Layout checks
 // are a convenience only; every page, action and route re-checks here.
+//
+// A session from the emailed code or magic link (passwordSetup) is a full
+// staff session for /settings/security only: everything else sends the
+// person there to save a password first (lib/auth/session.ts).
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -31,7 +37,7 @@ type Loaded =
   | { status: "disabled" }
   | { status: "signed_out" }
   | { status: "needs_refresh"; stored: StoredSession }
-  | { status: "signed_in"; services: AuthServices; session: AuthSession; stored: StoredSession; profile: Profile | null; roles: Role[] };
+  | { status: "signed_in"; services: AuthServices; session: AuthSession; stored: StoredSession; profile: Profile | null; roles: Role[]; passwordSetup: boolean };
 
 async function loadWith(services: AuthServices | null, stored: StoredSession | null): Promise<Loaded> {
   if (!services) return { status: "disabled" };
@@ -43,7 +49,7 @@ async function loadWith(services: AuthServices | null, stored: StoredSession | n
   const session = await services.provider.getSession(stored);
   if (!session) return { status: "signed_out" };
   const { profile, roles } = await services.directory.load(session.user.id);
-  return { status: "signed_in", services, session, stored, profile, roles };
+  return { status: "signed_in", services, session, stored, profile, roles, passwordSetup: stored.passwordSetup === true };
 }
 
 /** Reads and validates the session once per request (React cache). */
@@ -64,7 +70,13 @@ function decide(l: Extract<Loaded, { status: "signed_in" }>): AccessDecision {
 
 const enc = encodeURIComponent;
 
-export type StaffContext = { principal: StaffPrincipal; accessToken: string; services: AuthServices };
+export type StaffContext = {
+  principal: StaffPrincipal;
+  accessToken: string;
+  services: AuthServices;
+  /** Signed in with the email code and no password saved yet (only the security page gets this far). */
+  passwordSetup?: boolean;
+};
 export type UserContext = { principal: Principal; accessToken: string; services: AuthServices };
 
 /** Server components: the signed-in staff member (MFA verified) or a redirect. */
@@ -77,7 +89,8 @@ export async function requireStaff(nextPath: string): Promise<StaffContext> {
   if (d.kind === "sign_in") redirect(`/login?next=${enc(nextPath)}`);
   if (d.kind === "mfa") redirect(`/mfa?next=${enc(nextPath)}`);
   if (d.kind === "forbidden") redirect(`/access-denied?reason=${d.reason}`);
-  return { principal: d.principal, accessToken: l.session.accessToken, services: l.services };
+  if (l.passwordSetup && !isSecurityPath(nextPath)) redirect(PASSWORD_SETUP_PATH);
+  return { principal: d.principal, accessToken: l.session.accessToken, services: l.services, passwordSetup: l.passwordSetup };
 }
 
 /**
@@ -91,6 +104,7 @@ export async function requireUser(nextPath: string): Promise<UserContext> {
   if (l.status === "needs_refresh") redirect(`/auth/refresh?next=${enc(nextPath)}`);
   if (!l.profile || !l.profile.active || l.roles.length === 0) redirect("/access-denied?reason=inactive");
   if (l.roles.some(isStaffRole) && l.session.aal !== "aal2") redirect(`/mfa?next=${enc(nextPath)}`);
+  if (l.passwordSetup) redirect(PASSWORD_SETUP_PATH);
   return { principal: toPrincipal({ userId: l.session.user.id, email: l.session.user.email, aal: l.session.aal }, l.profile, l.roles), accessToken: l.session.accessToken, services: l.services };
 }
 
@@ -101,7 +115,7 @@ export async function currentSignIn(): Promise<Loaded> {
 
 // --- Mutations (server actions, route handlers) ---------------------------------
 
-export type MutationDenied = { ok: false; status: 401 | 403 | 503; reason: "unavailable" | "signed_out" | "mfa_required" | "forbidden" };
+export type MutationDenied = { ok: false; status: 401 | 403 | 503; reason: "unavailable" | "signed_out" | "mfa_required" | "forbidden" | "password_setup" };
 
 /** Writes the session cookie (actions and route handlers only). */
 export async function writeSessionCookie(stored: StoredSession): Promise<void> {
@@ -130,7 +144,7 @@ export async function refreshCurrentSession(): Promise<StoredSession | null> {
   }
   try {
     const fresh = await services.provider.refresh(stored.refreshToken);
-    const next = toStored(fresh, stored.issuedAt);
+    const next = renewStored(stored, fresh);
     await writeSessionCookie(next);
     return next;
   } catch {
@@ -152,7 +166,12 @@ async function loadForMutation(): Promise<Loaded> {
   return l;
 }
 
-export async function staffForMutation(): Promise<{ ok: true; ctx: StaffContext } | MutationDenied> {
+/**
+ * The signed-in staff member (MFA verified) for a server action or route
+ * handler. A password-setup session is refused unless the caller is one of
+ * the security page's own actions (allowPasswordSetup).
+ */
+export async function staffForMutation(opts: { allowPasswordSetup?: boolean } = {}): Promise<{ ok: true; ctx: StaffContext } | MutationDenied> {
   const l = await loadForMutation();
   if (l.status === "disabled") return { ok: false, status: 503, reason: "unavailable" };
   if (l.status !== "signed_in") return { ok: false, status: 401, reason: "signed_out" };
@@ -160,7 +179,8 @@ export async function staffForMutation(): Promise<{ ok: true; ctx: StaffContext 
   if (d.kind === "sign_in") return { ok: false, status: 401, reason: "signed_out" };
   if (d.kind === "mfa") return { ok: false, status: 403, reason: "mfa_required" };
   if (d.kind === "forbidden") return { ok: false, status: 403, reason: "forbidden" };
-  return { ok: true, ctx: { principal: d.principal, accessToken: l.session.accessToken, services: l.services } };
+  if (l.passwordSetup && !opts.allowPasswordSetup) return { ok: false, status: 403, reason: "password_setup" };
+  return { ok: true, ctx: { principal: d.principal, accessToken: l.session.accessToken, services: l.services, passwordSetup: l.passwordSetup } };
 }
 
 /** Any signed-in session (MFA pages, sign-out). */
@@ -174,10 +194,26 @@ export async function sessionForMutation(): Promise<
 }
 
 /** Client fingerprint for audit rows: salted IP hash and the user agent. */
+async function clientIp(): Promise<string> {
+  const h = await headers();
+  return h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || "";
+}
+
 export async function requestFingerprint(): Promise<{ ipHash?: string; userAgent?: string }> {
   const h = await headers();
-  const ip = h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || "";
+  const ip = await clientIp();
   return { ipHash: ip ? hashIp(ip) : undefined, userAgent: h.get("user-agent")?.slice(0, 512) || undefined };
+}
+
+/**
+ * Key for per-address rate limits: the hashed IPv4 address, or the hashed /64
+ * of an IPv6 one (a single client usually holds a whole /64, so keying on the
+ * full address would let it rotate past the limit). Audit rows keep the full
+ * address hash from requestFingerprint.
+ */
+export async function requestRateKey(): Promise<string> {
+  const ip = await clientIp();
+  return ip ? hashIp(ipRateBucket(ip)) : "unknown";
 }
 
 // --- Step-up (sensitive approvals) ------------------------------------------------
@@ -204,12 +240,15 @@ export async function currentAccessTokenClaims(): Promise<Record<string, unknown
   return auth.ok ? jwtClaims(auth.stored.accessToken) : null;
 }
 
-export type StepUpTotp = { ok: true; verifiedAt: Date; sessionRef: string | null } | { ok: false; reason: "signed_out" | "no_factor" | "invalid_code" };
+export type StepUpTotp =
+  | { ok: true; verifiedAt: Date; sessionRef: string | null; stored: StoredSession }
+  | { ok: false; reason: "signed_out" | "no_factor" | "invalid_code" };
 
 /**
  * Re-verifies the signed-in user's authenticator (TOTP) right now, for a step-up
- * on a sensitive approval. The provider issues a fresh session on success; it
- * replaces the cookie so the request keeps working.
+ * on a sensitive approval or a password change. The provider issues a fresh
+ * session on success; it replaces the cookie so the request keeps working, and
+ * `stored` holds it for any further provider call in the same request.
  */
 export async function verifyStepUpTotp(code: string): Promise<StepUpTotp> {
   const auth = await sessionForMutation();
@@ -223,7 +262,8 @@ export async function verifyStepUpTotp(code: string): Promise<StepUpTotp> {
   } catch {
     return { ok: false, reason: "invalid_code" };
   }
-  await writeSessionCookie(toStored(upgraded, auth.stored.issuedAt));
+  const stored = renewStored(auth.stored, upgraded);
+  await writeSessionCookie(stored);
   const sid = jwtClaims(upgraded.accessToken)?.session_id;
-  return { ok: true, verifiedAt: new Date(), sessionRef: typeof sid === "string" ? sid.slice(0, 200) : null };
+  return { ok: true, verifiedAt: new Date(), sessionRef: typeof sid === "string" ? sid.slice(0, 200) : null, stored };
 }

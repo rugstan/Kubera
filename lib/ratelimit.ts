@@ -23,6 +23,13 @@ export type RateLimitResult = {
 
 export interface RateLimiter {
   limit(key: string, rule: RateLimitRule): Promise<RateLimitResult>;
+  /**
+   * Takes back one allowed attempt, for limits that should count failures only
+   * (a sign-in that succeeded). Counting first and releasing afterwards keeps
+   * parallel attempts from all slipping under the limit, as a check-then-count
+   * would. Never goes below zero.
+   */
+  release?(key: string, rule: RateLimitRule): Promise<void>;
 }
 
 type Clock = () => number;
@@ -69,6 +76,19 @@ export class MemoryRateLimiter implements RateLimiter {
     return result(rule, slidingCount(current + 1, previous, now, rule.windowMs), windowStart, true);
   }
 
+  async release(key: string, rule: RateLimitRule): Promise<void> {
+    const window = Math.floor(this.now() / rule.windowMs);
+    // The current window first; if it rolled over since the attempt, the previous one.
+    for (const w of [window, window - 1]) {
+      const k = `${key}:${rule.windowMs}:${w}`;
+      const n = this.buckets.get(k) ?? 0;
+      if (n > 0) {
+        this.buckets.set(k, n - 1);
+        return;
+      }
+    }
+  }
+
   private prune(window: number, windowMs: number) {
     for (const k of this.buckets.keys()) {
       const parts = k.split(":");
@@ -81,6 +101,15 @@ export class MemoryRateLimiter implements RateLimiter {
 }
 
 type UpstashReply = { result?: unknown; error?: string };
+
+/** Decrements the current window's count, or else the previous window's, never below zero. */
+const RELEASE_SCRIPT = [
+  "for i = 1, 2 do",
+  "  local n = tonumber(redis.call('GET', KEYS[i]) or '0')",
+  "  if n > 0 then return redis.call('DECR', KEYS[i]) end",
+  "end",
+  "return 0",
+].join("\n");
 
 /** Upstash Redis REST limiter (https://upstash.com/docs/redis/features/restapi). */
 export class UpstashRateLimiter implements RateLimiter {
@@ -120,6 +149,22 @@ export class UpstashRateLimiter implements RateLimiter {
     const count = slidingCount(current, previous, now, rule.windowMs);
     return result(rule, count, windowStart, count <= rule.limit);
   }
+
+  async release(key: string, rule: RateLimitRule): Promise<void> {
+    const window = Math.floor(this.now() / rule.windowMs);
+    const base = `${this.prefix}:${key}:${rule.windowMs}`;
+    const res = await this.fetchImpl(`${this.url.replace(/\/$/, "")}/pipeline`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
+      body: JSON.stringify([["EVAL", RELEASE_SCRIPT, "2", `${base}:${window}`, `${base}:${window - 1}`]]),
+      signal: AbortSignal.timeout(1_500),
+      cache: "no-store",
+    });
+    if (!res.ok) throw new Error(`Upstash HTTP ${res.status}`);
+    const replies = (await res.json()) as UpstashReply[];
+    const failed = replies.find((r) => r.error);
+    if (failed) throw new Error(`Upstash: ${failed.error}`);
+  }
 }
 
 /**
@@ -143,6 +188,15 @@ export class FallbackRateLimiter implements RateLimiter {
         console.error("rate limiter: shared store unavailable, using in-memory fallback", err instanceof Error ? err.message : err);
       }
       return this.fallback.limit(key, rule);
+    }
+  }
+
+  async release(key: string, rule: RateLimitRule): Promise<void> {
+    try {
+      await this.primary.release?.(key, rule);
+    } catch {
+      // The attempt was counted wherever limit() could count it: during an outage, locally.
+      await this.fallback.release?.(key, rule);
     }
   }
 }

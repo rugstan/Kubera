@@ -1,7 +1,8 @@
-// Shared auth types. Staff (admin, broker, analyst) sign in with an email
-// one-time code or magic link and must complete TOTP MFA (aal2) before any
-// deal-desk data loads. Portal users (borrower, partner) use the same sign-in
-// without the MFA requirement and only ever see their own deals.
+// Shared auth types. Staff (admin, broker, analyst) sign in with a username or
+// email and a password and must complete TOTP MFA (aal2) before any deal-desk
+// data loads. An emailed code or magic link only sets or resets a password.
+// Portal users (borrower, partner) open the portal with a secure link and only
+// ever see their own deals.
 
 export const ROLES = ["admin", "broker", "analyst", "borrower", "partner"] as const;
 export type Role = (typeof ROLES)[number];
@@ -19,7 +20,7 @@ export function isStaffRole(role: Role): role is StaffRole {
   return (STAFF_ROLES as readonly string[]).includes(role);
 }
 
-/** Authenticator assurance level: aal1 = email code / link, aal2 = plus a verified TOTP factor. */
+/** Authenticator assurance level: aal1 = password (or the reset code / link), aal2 = plus a verified TOTP factor. */
 export type Aal = "aal1" | "aal2";
 
 export type AuthUser = {

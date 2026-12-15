@@ -112,3 +112,60 @@ describe("FakeAuthProvider TOTP", () => {
     await expect(provider.enrollTotp({ ...s, accessToken: "forged" }, "x")).rejects.toMatchObject({ code: "invalid_session" });
   });
 });
+
+describe("FakeAuthProvider passwords", () => {
+  function withPassword(start = 1_800_000_000_000) {
+    const provider = new FakeAuthProvider({ now: () => start });
+    const user = provider.addUser({ email: "Pat@Corin.test", password: "harbor lantern okra" });
+    provider.addUser({ email: "new@corin.test" });
+    return { provider, user };
+  }
+
+  it("signs in with the right password for an aal1 session", async () => {
+    const { provider, user } = withPassword();
+    expect(await provider.signInWithPassword("PAT@corin.test", "harbor lantern okra")).toMatchObject({ user: { id: user.id, email: "pat@corin.test" }, aal: "aal1" });
+  });
+
+  it("answers a wrong password, an unknown email and an account without a password the same way", async () => {
+    const { provider } = withPassword();
+    for (const [email, pw] of [
+      ["pat@corin.test", "Harbor lantern okra"],
+      ["nobody@corin.test", "harbor lantern okra"],
+      ["new@corin.test", ""],
+      ["new@corin.test", "anything at all"],
+    ] as const) {
+      await expect(provider.signInWithPassword(email, pw)).rejects.toMatchObject({ code: "invalid_credentials", message: "Invalid login credentials" });
+    }
+  });
+
+  it("changes the password, keeps the current session and signs the others out", async () => {
+    const { provider } = withPassword();
+    const here = await provider.signInWithPassword("pat@corin.test", "harbor lantern okra");
+    const elsewhere = await provider.signInWithPassword("pat@corin.test", "harbor lantern okra");
+    await provider.updatePassword(here, "tidepool ledger quince");
+    expect(await provider.getSession(here)).not.toBeNull();
+    expect(await provider.getSession(elsewhere)).toBeNull();
+    await expect(provider.refresh(elsewhere.refreshToken)).rejects.toMatchObject({ code: "invalid_session" });
+    await expect(provider.signInWithPassword("pat@corin.test", "harbor lantern okra")).rejects.toMatchObject({ code: "invalid_credentials" });
+    await expect(provider.signInWithPassword("pat@corin.test", "tidepool ledger quince")).resolves.toMatchObject({ aal: "aal1" });
+  });
+
+  it("sets a first password after an email-code sign-in and voids outstanding codes", async () => {
+    const { provider } = withPassword();
+    await provider.sendEmailOtp("new@corin.test", { redirectTo: REDIRECT });
+    const s = await provider.verifyEmailOtp("new@corin.test", provider.lastEmailFor("new@corin.test")!.code);
+    await provider.sendEmailOtp("new@corin.test", { redirectTo: REDIRECT });
+    const pending = provider.lastEmailFor("new@corin.test")!.code;
+    await provider.updatePassword(s, "tidepool ledger quince");
+    await expect(provider.verifyEmailOtp("new@corin.test", pending)).rejects.toMatchObject({ code: "invalid_code" });
+    await expect(provider.signInWithPassword("new@corin.test", "tidepool ledger quince")).resolves.toMatchObject({ aal: "aal1" });
+  });
+
+  it("refuses the same password, very short ones and invalid sessions, like GoTrue", async () => {
+    const { provider } = withPassword();
+    const s = await provider.signInWithPassword("pat@corin.test", "harbor lantern okra");
+    await expect(provider.updatePassword(s, "harbor lantern okra")).rejects.toMatchObject({ code: "same_password" });
+    await expect(provider.updatePassword(s, "12345")).rejects.toMatchObject({ code: "weak_password" });
+    await expect(provider.updatePassword({ ...s, accessToken: "forged" }, "tidepool ledger quince")).rejects.toMatchObject({ code: "invalid_session" });
+  });
+});

@@ -38,7 +38,7 @@ type Page = {
   evaluate<T>(fn: string | ((arg: never) => T), arg?: unknown): Promise<T>;
   locator(sel: string): Locator;
   getByRole(role: string, opts?: { name?: string | RegExp }): Locator;
-  getByLabel(text: string | RegExp): Locator;
+  getByLabel(text: string | RegExp, opts?: { exact?: boolean }): Locator;
   getByTestId(id: string): Locator;
   waitForURL(url: string | RegExp, opts?: { timeout?: number }): Promise<void>;
   keyboard: { press(key: string): Promise<void>; type(text: string): Promise<void> };
@@ -66,6 +66,7 @@ const SCAN_ROUTES = [
   "/express",
   "/rates",
   "/login",
+  "/login/reset",
   "/portal",
   "/partners",
   "/privacy",
@@ -86,6 +87,7 @@ const SCAN_ROUTES = [
 ] as const;
 /** The demo broker in lib/auth/demo.ts (fake identity provider only). */
 const DEMO_BROKER_EMAIL = "broker@corin.test";
+const DEMO_PASSWORD = "harbor-lantern-demo-2026";
 const DEMO_TOTP_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
 function loadPlaywright(): Playwright {
@@ -195,18 +197,15 @@ async function main() {
     await mobile.close();
 
     // Staff pipeline. With the fake identity provider (AUTH_PROVIDER=fake, as
-    // the e2e server runs) the scan signs in as the demo broker with an email
-    // code and TOTP; otherwise /pipeline is the sign-in redirect.
+    // the e2e server runs) the scan signs in as the demo broker with the demo
+    // password and TOTP; otherwise /pipeline is the sign-in redirect.
     const fake = (await (await fetch(`${BASE}/login`)).text()).includes('data-auth-provider="fake"');
     const staff = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const spage = await staff.newPage();
     if (fake) {
       await go(spage, `${BASE}/pipeline`);
-      await spage.getByLabel("Work email").fill(DEMO_BROKER_EMAIL);
-      await spage.getByRole("button", { name: "Email me a code" }).click();
-      await spage.waitForURL(/\/login\/verify$/);
-      const code = ((await spage.getByTestId("fake-code").textContent()) ?? "").trim();
-      await spage.getByLabel("6-digit code").fill(code);
+      await spage.getByLabel("Username or email").fill(DEMO_BROKER_EMAIL);
+      await spage.getByLabel("Password", { exact: true }).fill(DEMO_PASSWORD);
       await spage.getByRole("button", { name: "Sign in" }).click();
       await spage.waitForURL(/\/mfa\?next=/);
       await spage.getByLabel("Authenticator code").fill(totp(DEMO_TOTP_SECRET));

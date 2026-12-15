@@ -8,6 +8,7 @@ Operational procedures for Corin Commercial. Owned by the Platform workstream. A
 | [environments.md](./environments.md) | Setting up or auditing staging versus production (Supabase, Twenty, Vercel, vendors). |
 | [incident-response.md](./incident-response.md) | Anything that looks like an outage, data exposure, or compromised credential, including California breach notification. |
 | [dns-email.md](./dns-email.md) | Creating or changing DNS: Zoho Mail, Resend subdomains, SPF/DKIM/DMARC, and the no-mail `kubera.loans` domain. |
+| [staff-sign-in.md](./staff-sign-in.md) | A staff member cannot sign in, is setting up a password, forgot it or lost their authenticator app; or deploying the password sign-in. |
 | [vendor-mfa-checklist.md](./vendor-mfa-checklist.md) | Onboarding a vendor account, quarterly access review, or offboarding a person. |
 | [document-vault-backup-restore.md](./document-vault-backup-restore.md) | Backing up the document vault, restoring a deleted or corrupted file, or rehearsing a restore. |
 | [workflows-and-messaging.md](./workflows-and-messaging.md) | Turning on Inngest workflows, inbound Zoho Mail, Langfuse tracing, Telnyx SMS, the construction CSLB lookup, or the Phase 2 crons. |

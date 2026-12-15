@@ -33,5 +33,9 @@ async function MfaStep({ searchParams }: { searchParams: SearchParams }) {
 
   const factors = await l.services.provider.listTotpFactors(l.stored);
   const verified = factors.find((f) => f.status === "verified");
-  return verified ? <MfaChallenge factorId={verified.id} next={next} /> : <MfaEnroll next={next} />;
+  if (verified) return <MfaChallenge factorId={verified.id} next={next} />;
+  // Binding a new authenticator needs proof of the mailbox (the emailed code or
+  // link), never a password alone; the actions refuse it too.
+  if (!l.passwordSetup) redirect("/login/reset?reason=authenticator");
+  return <MfaEnroll next={next} />;
 }

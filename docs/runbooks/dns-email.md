@@ -44,7 +44,7 @@ Use a **separate sending subdomain** so a reputation problem there cannot affect
 
 In the Cloudflare dashboard, onboard `notify.corincommercial.com` as a sending domain under **Email Sending** and publish exactly the records it shows (SPF/return-path, DKIM, and any verification record). Wait for it to show as ready before sending: until then the API answers 409 ("setup still in progress") and the app records the send as failed and retryable.
 
-Then create an API token that can only send email for this account, and set `CLOUDFLARE_EMAIL_ACCOUNT_ID` and `CLOUDFLARE_EMAIL_TOKEN` on the server (optional `EMAIL_FROM`, `EMAIL_PROVIDER=cloudflare`). Staff sign-in codes go out through the same service over SMTP (`smtp.mx.cloudflare.net:465`), configured in GoTrue on the server rather than in the app.
+Then create an API token that can only send email for this account, and set `CLOUDFLARE_EMAIL_ACCOUNT_ID` and `CLOUDFLARE_EMAIL_TOKEN` on the server (optional `EMAIL_FROM`, `EMAIL_PROVIDER=cloudflare`). The codes staff use to set up or reset their password go out through the same service over SMTP (`smtp.mx.cloudflare.net:465`), configured in GoTrue on the server rather than in the app (see [staff-sign-in.md](./staff-sign-in.md)).
 
 Cloudflare Email Service is **transactional only**: its terms limit it to mail answering a specific customer interaction and bar marketing and unsolicited messages. So:
 

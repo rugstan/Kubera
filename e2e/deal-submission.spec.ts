@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { DEMO_TOTP_SECRET } from "../lib/auth/demo";
+import { DEMO_PASSWORD, DEMO_TOTP_SECRET } from "../lib/auth/demo";
 import { totp } from "../lib/auth/totp";
 import { seriousViolations } from "./forms-helpers";
 
@@ -77,20 +77,17 @@ test.afterAll(() => {
   server?.kill("SIGTERM");
 });
 
-async function signInWithCode(page: Page, next: string, email: string) {
+async function signInWithPassword(page: Page, next: string, email: string) {
   await page.goto(`${base}${next}`);
   await expect(page).toHaveURL(/\/login\?next=/);
-  await page.getByLabel("Work email").fill(email);
-  await page.getByRole("button", { name: "Email me a code" }).click();
-  await expect(page).toHaveURL(/\/login\/verify$/);
-  const code = (await page.getByTestId("fake-code").textContent())?.trim() ?? "";
-  await page.getByLabel("6-digit code").fill(code);
+  await page.getByLabel("Username or email").fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(DEMO_PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/\/mfa\?next=/);
 }
 
 async function signIn(page: Page, next: string, email = "broker@corin.test") {
-  await signInWithCode(page, next, email);
+  await signInWithPassword(page, next, email);
   await page.getByLabel("Authenticator code").fill(totp(DEMO_TOTP_SECRET));
   await page.getByRole("button", { name: "Verify" }).click();
   await expect(page).toHaveURL((url) => url.pathname === next.split("?")[0]);
@@ -379,13 +376,32 @@ test("after a broker approves, the link and the approved email show once, Mark s
   await expectAccessibleAndReflows(page, "share page");
 });
 
-test("an analyst reads the submission without forms", async ({ page }) => {
-  await signInWithCode(page, editor(DEALS.ready), "analyst@corin.test");
-  const setup = page.getByRole("button", { name: "Set up authenticator" });
-  await setup.click();
+/**
+ * First sign-in for an account with no authenticator: a password alone cannot
+ * set one up, so it is the emailed code, a new authenticator, then a password.
+ */
+async function firstSignIn(page: Page, email: string) {
+  await page.goto(`${base}/login/reset`);
+  await page.getByLabel("Work email").fill(email);
+  await page.getByRole("button", { name: "Email me a code" }).click();
+  await expect(page).toHaveURL(/\/login\/verify$/);
+  const code = (await page.getByTestId("fake-code").textContent())?.trim() ?? "";
+  await page.getByLabel("6-digit code").fill(code);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "Set up authenticator" }).click();
   const secret = (await page.getByTestId("totp-secret").textContent())?.trim() ?? "";
   await page.getByLabel("Code from your app").fill(totp(secret));
   await page.getByRole("button", { name: "Verify" }).click();
+  await expect(page).toHaveURL(`${base}/settings/security?setup=1#password`);
+  await page.getByLabel("New password").fill(`amber orchard lantern ${Date.now().toString(36)}`);
+  await page.getByLabel("Authenticator code").fill(totp(secret));
+  await page.getByRole("button", { name: "Save password" }).click();
+  await expect(page).toHaveURL(`${base}/settings/security?saved=password`);
+}
+
+test("an analyst reads the submission without forms", async ({ page }) => {
+  await firstSignIn(page, "analyst@corin.test");
+  await page.goto(`${base}${editor(DEALS.ready)}`);
   await expect(page).toHaveURL(`${base}${editor(DEALS.ready)}`);
   await expect(page.getByRole("note").filter({ hasText: "You have read access" })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Save / })).toHaveCount(0);

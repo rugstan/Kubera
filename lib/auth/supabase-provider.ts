@@ -1,21 +1,27 @@
-// Supabase Auth implementation of AuthProvider (email OTP / magic link + TOTP
-// MFA). Every call builds a short-lived client with no persisted session, so
-// tokens only ever live in the caller's httpOnly cookie.
+// Supabase Auth implementation of AuthProvider (email + password, the email
+// OTP / magic link used to set or reset a password, and TOTP MFA). Every call
+// builds a short-lived client with no persisted session, so tokens only ever
+// live in the caller's httpOnly cookie. Passwords go to GoTrue in the request
+// body (POST /token?grant_type=password, PUT /user) and nowhere else.
 //
-// Supabase setup (Dashboard → Authentication):
-//   * Email provider on; "Allow new users to sign up" off (admins invite staff).
+// Supabase setup (Dashboard → Authentication, or the GoTrue settings on a
+// self-hosted server):
+//   * Email provider on (it also carries email + password sign-in);
+//     "Allow new users to sign up" off (admins invite staff).
 //   * Email OTP length 6, expiry 600 s.
 //   * Magic Link email template links to
 //     {{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email
 //     and also shows {{ .Token }} so people can type the code instead.
+//     Staff only receive it from "Set up or reset your password".
 //   * MFA → TOTP enabled (verify on, enroll on).
 //
 // Staff onboarding: invite the person from Authentication → Users (this
 // creates their `profiles` row), then an administrator inserts their
 // `user_roles` row(s) and, for brokers, records and verifies the DRE license
-// on the profile. They enroll an authenticator on first sign-in; ask new
-// staff to sign in promptly after the invite, since first enrollment trusts
-// whoever holds the inbox.
+// on the profile. They open "Set up or reset your password" on the sign-in
+// page, confirm the emailed code, enroll an authenticator and choose a
+// password. Ask new staff to do this promptly after the invite, since first
+// enrollment trusts whoever holds the inbox.
 
 import { createClient, type AuthError as SupabaseAuthError, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import { supabaseFetch } from "@/lib/supabase/fetch";
@@ -50,8 +56,68 @@ export function mapSupabaseError(err: Pick<SupabaseAuthError, "code" | "status" 
   return new AuthError(mapped, err?.message || mapped);
 }
 
+/**
+ * Maps a failed email + password sign-in. GoTrue answers a wrong email or
+ * password with 400 (code invalid_credentials, or invalid_grant from older
+ * servers that send no code); unconfirmed or banned accounts read the same so
+ * the form never reveals which accounts exist. Password sign-in switched off
+ * on the server reads as unavailable.
+ */
+export function mapPasswordSignInError(err: Pick<SupabaseAuthError, "code" | "status" | "message"> | null | undefined): AuthError {
+  const code = err?.code ?? "";
+  const status = err?.status ?? 0;
+  let mapped: AuthErrorCode = "unavailable";
+  if (code === "over_request_rate_limit" || code === "over_email_send_rate_limit" || status === 429) mapped = "rate_limited";
+  else if (code === "email_provider_disabled" || code === "provider_disabled") mapped = "unavailable";
+  else if (
+    code === "invalid_credentials" ||
+    code === "invalid_grant" ||
+    code === "email_not_confirmed" ||
+    code === "user_not_found" ||
+    code === "user_banned" ||
+    code === "validation_failed" ||
+    status === 400 ||
+    status === 401 ||
+    status === 403 ||
+    status === 404 ||
+    status === 422
+  )
+    mapped = "invalid_credentials";
+  return new AuthError(mapped, mapped === "unavailable" ? err?.message || mapped : "Invalid login credentials");
+}
+
+/** Maps a failed password change (PUT /user). */
+export function mapPasswordUpdateError(err: Pick<SupabaseAuthError, "code" | "status" | "message"> | null | undefined): AuthError {
+  const code = err?.code ?? "";
+  const status = err?.status ?? 0;
+  let mapped: AuthErrorCode;
+  if (code === "weak_password") mapped = "weak_password";
+  else if (code === "same_password") mapped = "same_password";
+  else if (code === "reauthentication_needed" || code === "reauthentication_not_valid") mapped = "reauthentication_needed";
+  else if (code === "over_request_rate_limit" || status === 429) mapped = "rate_limited";
+  else if (status === 422 && !code) mapped = "weak_password";
+  else mapped = mapSupabaseError(err).code;
+  if (mapped === "invalid_code") mapped = "unavailable";
+  return new AuthError(mapped, err?.message || mapped);
+}
+
 /** Errors that mean "no such account / signups closed": swallowed so sign-in never reveals who has an account. */
 const SILENT_SEND_ERRORS = new Set(["otp_disabled", "signup_disabled", "user_not_found", "email_address_not_authorized"]);
+
+/**
+ * GoTrue's email send limits: the wait between two codes for one address, and
+ * the hourly cap on emails sent. Only an address with an account gets that
+ * far (an unknown one stops at otp_disabled), so answering them differently
+ * would tell the reset form's user that the account exists. They are
+ * swallowed too, with a warning for the operator; the person sees the usual
+ * "check your email" and can ask again later. GoTrue's per-address request
+ * limit (over_request_rate_limit) does not depend on the account and is
+ * still shown.
+ */
+function isEmailSendLimit(error: { code?: string; status?: number; message?: string }): boolean {
+  if (error.code === "over_email_send_rate_limit") return true;
+  return error.status === 429 && /only request this (after|once every)/i.test(error.message ?? "");
+}
 
 function toSession(session: Pick<Session, "access_token" | "refresh_token" | "expires_at" | "expires_in"> & { user: { id: string; email?: string } }): AuthSession {
   const expiresAt = session.expires_at ?? Math.floor(Date.now() / 1000) + (session.expires_in ?? 3600);
@@ -95,6 +161,10 @@ export class SupabaseAuthProvider implements AuthProvider {
     });
     if (!error) return;
     if (error.code && SILENT_SEND_ERRORS.has(error.code)) return;
+    if (isEmailSendLimit(error)) {
+      console.warn(`[auth] reset code not sent: the identity provider's email send limit was reached (${error.code ?? error.status}).`);
+      return;
+    }
     throw mapSupabaseError(error);
   }
 
@@ -108,6 +178,18 @@ export class SupabaseAuthProvider implements AuthProvider {
     const { data, error } = await this.client().auth.verifyOtp({ token_hash: tokenHash, type: "email" });
     if (error || !data.session) throw mapSupabaseError(error ?? { code: "invalid_credentials", status: 400, message: "No session" });
     return toSession(data.session);
+  }
+
+  async signInWithPassword(email: string, password: string): Promise<AuthSession> {
+    const { data, error } = await this.client().auth.signInWithPassword({ email, password });
+    if (error || !data.session) throw mapPasswordSignInError(error ?? { code: "invalid_credentials", status: 400, message: "No session" });
+    return toSession(data.session);
+  }
+
+  async updatePassword(tokens: AuthTokens, password: string): Promise<void> {
+    const client = await this.withSession(tokens);
+    const { error } = await client.auth.updateUser({ password });
+    if (error) throw mapPasswordUpdateError(error);
   }
 
   async getSession(tokens: AuthTokens): Promise<AuthSession | null> {
