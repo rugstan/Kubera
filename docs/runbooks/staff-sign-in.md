@@ -59,6 +59,9 @@ Create new staff accounts the same way: without a password, or with a long rando
 | `auth.password_changed` | Password saved | `via`: `email_code` (first password or reset) or `settings` |
 | `auth.username_changed` | Username saved | `previous`, `username` |
 | `auth.mfa_failed` | Wrong authenticator code on the password form | `purpose`: `password_change` |
+| `auth.access_denied` | A password-only session tried to set up an authenticator | `reason`: `authenticator_setup_without_email_code` |
+
+The `identifier` hash is keyed by the session-cookie secret (`AUTH_COOKIE_SECRET`, or one derived from the service-role key). If that secret changes, the same username gets a different hash from then on, so rows before and after the change no longer match each other.
 
 ## Server setup (once, on the production server)
 
