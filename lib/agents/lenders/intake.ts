@@ -463,8 +463,40 @@ const PROGRAM_RULES: readonly { program: DealProgram; re: RegExp }[] = [
   { program: "HARD_MONEY", re: /\bhard[- ]money\b|\bprivate[- ]money\b|\bfix[- ]?(?:and|&|n)[- ]?flip\b/i },
   { program: "CONSTRUCTION", re: /\bconstruction\b|\bground[- ]up\b|\bnew[- ]build\b|\bdevelopment loan\b/i },
   { program: "PRIVATE_BRIDGE", re: /\bbridge\b/i },
-  { program: "BANK_LIFE_CO", re: /\blife[- ](?:co|cos|company|companies|insurance)\b|\binsurance company\b|\bbank\b|\bcredit union\b/i },
+  // "Bank" as the lender ("bank loan", "a local bank"), not a building ("bank branch").
+  {
+    program: "BANK_LIFE_CO",
+    re: /\blife[- ](?:co|cos|company|companies|insurance)\b|\binsurance company\b|\bcredit union\b|\bbanks?[- ](?:loan|financing|debt|execution|lender|perm\w*|term loan|refi\w*|quote|money)\b|\b(?:a|local|regional|community|national|commercial) bank\b(?![- ](?:branch|building|space|tenant|site))/i,
+  },
 ];
+
+/** Hotel context, which CMBS needs to read as the hotel CMBS program. */
+const HOTEL_RE = /\bhotels?\b|\bmotels?\b|\bhospitality\b|\bresorts?\b|\bpip\b|\b\d+[- ]keys?\b/i;
+
+const DEBT_NOUN = String.raw`(?:loans?|debt|financing|mortgages?|notes?|liens?|cmbs|bridge)`;
+/** Up to three words, never a preposition, so "refinance the property with a bank loan" keeps the bank loan. */
+const BETWEEN = String.raw`(?:(?!(?:with|via|through|using|into|from|by|for|to|on|at|in)\b)[\w$.,%/-]+\s+){0,3}?`;
+const EXIT_PROGRAM = String.raw`(?:agency|hud|fha|fannie|freddie|cmbs|conduit|bank|life[- ]co(?:mpany)?|perm(?:anent)?(?:\s+loan)?|sba)`;
+const NOT_REQUESTED: readonly RegExp[] = [
+  // Existing or maturing debt: "a maturing CMBS loan", "the existing second lien".
+  new RegExp(String.raw`\b(?:existing|current|outstanding|maturing|matured|in[- ]place|prior|previous)\s+${BETWEEN}${DEBT_NOUN}\b`, "gi"),
+  // Debt being paid off, taken out or refinanced: "pay off the second lien", "take out the construction loan".
+  new RegExp(String.raw`\b(?:(?:pay|pays|paying|paid)[- ]?(?:off|down)|retir\w*|(?:take|takes|taking|took)[- ]?out|refinanc\w*|refi)\s+(?:the|an?|its|their|our|his|her)\s+${BETWEEN}${DEBT_NOUN}\b`, "gi"),
+  // A later takeout or exit: "an agency takeout", "exit to HUD".
+  new RegExp(String.raw`\b${EXIT_PROGRAM}\s+(?:take[- ]?out|exit|refi(?:nance)?\s+exit)\b`, "gi"),
+  new RegExp(String.raw`\b(?:take[- ]?out|exit)\s+(?:to|via|into|with|by|through)\s+(?:an?\s+|the\s+)?${EXIT_PROGRAM}\b`, "gi"),
+  // The building's history: "former bank branch", "formerly a hotel".
+  /\b(?:former(?:ly)?|ex-)\s+(?:an?\s+)?[\w-]+(?:\s+(?:branch|building|site))?/gi,
+];
+
+/**
+ * The text with existing debt, a later takeout or exit, and the building's
+ * history blanked out, so program, asset and lien words describe the loan
+ * being requested ("a bridge to take out the construction loan" is a bridge).
+ */
+function requestedOnly(text: string): string {
+  return NOT_REQUESTED.reduce((t, re) => t.replace(re, " "), text);
+}
 
 const SENIOR_RE = /\bskilled nursing\b|\bsnf\b|\bnursing (?:home|facility)\b|\bassisted[- ]living\b|\bmemory[- ]care\b|\bsenior(?:s)? (?:living|housing)\b|\bindependent living\b|\bccrc\b|\bal\s*\/\s*mc\b/i;
 
@@ -479,6 +511,8 @@ const ASSET_RULES: readonly { asset: AssetClass; re: RegExp }[] = [
 function findProgram(text: string): DealProgram | null {
   for (const r of PROGRAM_RULES) {
     if (!r.re.test(text)) continue;
+    // CMBS outside hospitality is not a program the matcher has.
+    if (r.program === "HOTEL_CMBS" && !HOTEL_RE.test(text)) continue;
     // 223(f) also refinances care facilities (232/223(f)); 221(d)(4) and 223(a)(7) stay multifamily.
     if (r.program === "HUD_MULTIFAMILY" && SENIOR_RE.test(text) && !/\b221\s*\(?d\)?|\bmulti[- ]?family\b/i.test(text)) return "HUD_232";
     return r.program;
@@ -657,9 +691,35 @@ function findLien(text: string): LienPosition | null {
   return null;
 }
 
+const NON_RECOURSE = String.raw`non[- ]?recourse`;
+/** Recourse is acceptable, or non-recourse is not needed ("non-recourse not required", "fine with recourse"). */
+const RECOURSE_OK = new RegExp(
+  [
+    String.raw`(?<!\b(?:not|no)\s)\b(?:full|partial)[- ]recourse\b`,
+    String.raw`\brecourse (?:is |would be )?(?:fine|ok(?:ay)?|acceptable|not a problem|no problem)\b`,
+    String.raw`\b(?:fine|ok(?:ay)?|comfortable|happy) with (?:full |partial )?recourse\b`,
+    String.raw`\bwill (?:sign (?:a |the )?|personally |provide (?:a |the )?)?guarant(?:ee|y)\b`,
+    String.raw`\b${NON_RECOURSE}\b[^.;,]{0,25}?\b(?:not (?:required|needed|necessary|a must|a requirement)|isn't (?:required|needed|necessary)|optional)\b`,
+    String.raw`\b(?:not|no|doesn't|does not|don't|do not|won't|will not)\s+(?:need|require|requiring|needing|insist on|seeking|looking for)?\s*(?:a\s+)?${NON_RECOURSE}\b`,
+    String.raw`\bno need for (?:a\s+)?${NON_RECOURSE}\b`,
+  ].join("|"),
+  "i",
+);
+/** The borrower needs non-recourse. */
+const NEEDS_NON_RECOURSE = new RegExp(
+  [
+    String.raw`\b${NON_RECOURSE}\b`,
+    String.raw`\bno recourse\b`,
+    String.raw`\bwithout recourse\b`,
+    String.raw`\brecourse (?:is )?(?:not (?:acceptable|ok(?:ay)?|an option|possible)|unacceptable)\b`,
+    String.raw`\b(?:won't|will not|cannot|can't) (?:sign|provide|give) (?:a |any )?(?:personal )?guarant(?:ee|y)\b`,
+  ].join("|"),
+  "i",
+);
+
 function findRecourse(text: string): boolean | null {
-  if (/\bnon[- ]?recourse\b|\bno recourse\b|\bwithout recourse\b/i.test(text)) return true;
-  if (/\b(?:full|partial)[- ]recourse\b|\brecourse (?:is )?(?:fine|ok(?:ay)?|acceptable)\b|\bwill (?:sign a |personally )?guarantee\b/i.test(text)) return false;
+  if (RECOURSE_OK.test(text)) return false;
+  if (NEEDS_NON_RECOURSE.test(text)) return true;
   return null;
 }
 
@@ -707,10 +767,12 @@ export function parseLoanDescription(input: string): IntakeParse {
   raw.debtYieldPct = ratio(text, String.raw`debt yield|dy`);
   raw.dscr = findDscr(text);
 
-  raw.program = findProgram(text);
-  raw.assetClass = findAsset(text);
+  // Program, asset and lien describe the requested loan and the property today, not existing debt or the building's past.
+  const requested = requestedOnly(text);
+  raw.program = findProgram(requested);
+  raw.assetClass = findAsset(requested);
   raw.propertyState = findState(text);
-  raw.lienPosition = findLien(text);
+  raw.lienPosition = findLien(requested);
   raw.requiresNonRecourse = findRecourse(text);
   raw.targetCloseDays = findCloseDays(text);
 

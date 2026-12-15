@@ -249,6 +249,27 @@ describe("parseLoanDescription", () => {
     expect(parseLoanDescription(text).profile.program).toBe(program);
   });
 
+  it.each([
+    // The requested product, not existing debt, an exit or the building's history.
+    ["Bridge loan to take out the construction loan on a new 150-unit multifamily in Dallas", "PRIVATE_BRIDGE"],
+    ["Refinancing a maturing CMBS loan on an office building with a bank loan", "BANK_LIFE_CO"],
+    ["Bridge loan with an agency takeout, 100 units in Atlanta", "PRIVATE_BRIDGE"],
+    ["Bridge with an exit to agency on a 100-unit multifamily", "PRIVATE_BRIDGE"],
+    ["Bank loan to pay off the existing hard money loan", "BANK_LIFE_CO"],
+    ["Agency refi to pay off a maturing bridge loan", "AGENCY"],
+    ["conduit loan on a 200-key hotel", "HOTEL_CMBS"],
+    ["Former bank branch, retail, $3M", null],
+    // CMBS outside hospitality is not a program the matcher has.
+    ["CMBS loan on an office building", null],
+  ] as const)("reads the requested program from %j", (text, program) => {
+    expect(parseLoanDescription(text).profile.program).toBe(program);
+  });
+
+  it("reads the asset class of the property today, not what it was", () => {
+    expect(parseLoanDescription("Former bank branch, retail, $3M").profile.assetClass).toBe("COMMERCIAL");
+    expect(parseLoanDescription("Formerly a hotel, now 80 apartments").profile.assetClass).toBe("MULTIFAMILY");
+  });
+
   it("leaves the program empty when no loan type is named", () => {
     expect(parseLoanDescription("$5M on apartments in Dallas").profile.program).toBeNull();
     // Plain "SBA" could be 7(a) or 504: not guessed.
@@ -285,6 +306,28 @@ describe("parseLoanDescription", () => {
     expect(read("30-day close").set).toEqual({ targetCloseDays: 30 });
     expect(read("closing in thirty days").set).toEqual({ targetCloseDays: 30 });
     expect(read("fund within 45 days").set).toEqual({ targetCloseDays: 45 });
+  });
+
+  it.each([
+    ["Non-recourse not required, sponsor will sign a guarantee", false],
+    ["Borrower does not need non-recourse, $4M bridge", false],
+    ["doesn't need non-recourse", false],
+    ["no need for non-recourse", false],
+    ["Agency refi in Atlanta, sponsor is fine with recourse", false],
+    ["recourse is ok", false],
+    ["needs non-recourse; the sponsor won't sign a guarantee", true],
+    ["non-recourse with standard carve-outs", true],
+  ] as const)("reads recourse, negations included, from %j", (text, needsNonRecourse) => {
+    expect(parseLoanDescription(text).profile.requiresNonRecourse).toBe(needsNonRecourse);
+  });
+
+  it.each([
+    ["$6M bridge to pay off the existing second lien", null],
+    ["the existing first mortgage of $3M matures, need a $5M bridge", null],
+    ["second lien behind the existing first mortgage", "second"],
+    ["$2M second lien", "second"],
+  ] as const)("reads the lien position of the requested loan from %j", (text, lien) => {
+    expect(parseLoanDescription(text).profile.lienPosition).toBe(lien);
   });
 
   it.each(["", "   ", "Something about a loan with no details", "needs to close by end of month", "call me back tomorrow", "60 units, 3 stories, built 1990"])(
