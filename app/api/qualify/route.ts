@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import * as Sentry from "@sentry/nextjs";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { after, NextResponse } from "next/server";
@@ -35,24 +36,51 @@ const RETRY_DELAY_MS = 250;
 
 type LeadInsert = { id: string; error?: undefined } | { id: null; error: string };
 
-async function insertLeadOnce(db: SupabaseClient, row: Record<string, unknown>): Promise<LeadInsert> {
+/**
+ * A unique violation on the primary key: the row with this id is already
+ * stored, so an earlier attempt committed even though its answer was lost.
+ */
+function isOwnRow(error: { code?: string; message?: string }): boolean {
+  return error.code === "23505" && /leads_pkey/.test(error.message ?? "");
+}
+
+async function insertLeadOnce(db: SupabaseClient, row: Record<string, unknown> & { id: string }): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    const { data, error } = await db.from("leads").insert(row).select("id").single();
-    if (error) return { id: null, error: error.message };
-    const id = (data as { id?: unknown } | null)?.id;
-    return typeof id === "string" && id ? { id } : { id: null, error: "insert returned no id" };
+    const { error } = await db.from("leads").insert(row).select("id").single();
+    return !error || isOwnRow(error) ? { ok: true } : { ok: false, error: error.message };
   } catch (err) {
-    return { id: null, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
-/** Inserts the lead, retrying once: a lead is only acknowledged once it is stored. */
-async function insertLead(db: SupabaseClient, row: Record<string, unknown>): Promise<LeadInsert> {
-  const first = await insertLeadOnce(db, row);
-  if (first.id) return first;
-  console.error("lead insert failed; retrying once", first.error);
-  await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
-  return insertLeadOnce(db, row);
+/** Whether the lead row exists; null when that could not be found out. */
+async function leadExists(db: SupabaseClient, id: string): Promise<boolean | null> {
+  try {
+    const { data, error } = await db.from("leads").select("id").eq("id", id).maybeSingle();
+    return error ? null : Boolean(data);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Stores the lead under the id the route chose, retrying once. A request that
+ * timed out or lost its connection may still have committed, so after every
+ * failed attempt the row is looked up by id: if it is there, the lead is
+ * stored. The fixed id also means a retry can never add a second row.
+ */
+async function insertLead(db: SupabaseClient, row: Record<string, unknown> & { id: string }): Promise<LeadInsert> {
+  let lastError = "";
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const result = await insertLeadOnce(db, row);
+    if (result.ok || (await leadExists(db, row.id)) === true) return { id: row.id };
+    lastError = result.error;
+    if (attempt === 1) {
+      console.error("lead insert failed; retrying once", lastError);
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+    }
+  }
+  return { id: null, error: lastError };
 }
 
 /**
@@ -104,20 +132,24 @@ export async function POST(req: Request) {
     jev = await decide(intake, market.benchmarks);
   }
 
+  // The id is chosen here, not by the database, so a retried insert cannot
+  // create a second row and a lost answer can be checked by looking it up.
   // decision is NOT NULL in the schema; an empty object records "no decision".
-  const row: Record<string, unknown> = jev
-    ? { source: intake.source, contact, intake, decision: jev.decision, rationale: jev.rationale, engine: jev.engine, latency_ms: jev.latencyMs }
-    : { source: intake.source, contact, intake, decision: {}, rationale: [], engine: HUMAN_REVIEW_ENGINE, latency_ms: 0 };
+  const id = randomUUID();
+  const row = jev
+    ? { id, source: intake.source, contact, intake, decision: jev.decision, rationale: jev.rationale, engine: jev.engine, latency_ms: jev.latencyMs }
+    : { id, source: intake.source, contact, intake, decision: {}, rationale: [], engine: HUMAN_REVIEW_ENGINE, latency_ms: 0 };
   const db = supabaseAdmin();
   const stored: LeadInsert = db ? await insertLead(db, row) : { id: null, error: "Supabase is not configured" };
   if (!db || !stored.id) {
     // Nothing is acknowledged, recorded or pushed for a lead that was not
-    // stored: the visitor is asked to reach us directly instead.
-    console.error("lead not saved", stored.error);
+    // stored: the visitor is asked to reach us directly instead. The id goes to
+    // Sentry so a row that committed unseen (the lookup failed too) can be found.
+    console.error("lead not saved", id, stored.error);
     Sentry.captureException(new Error(`lead not saved: ${stored.error}`), {
       level: "error",
       tags: { route: "api/qualify", form: quick ? "quick" : "full" },
-      extra: { lead: scrubbedIntake(intake) },
+      extra: { leadId: id, lead: scrubbedIntake(intake) },
     });
     return NextResponse.json({ error: leadNotSavedMessage(), reason: "lead_not_saved" }, { status: 503, headers: { "cache-control": "no-store" } });
   }

@@ -141,10 +141,9 @@ describe.each(routes)("POST $path", ({ handler, path, body, action }) => {
 
 describe("POST /api/qualify", () => {
   beforeEach(() => {
-    let n = 0;
     supa.db = {
       from: () => ({
-        insert: () => ({ select: () => ({ single: async () => ({ data: { id: `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}` }, error: null }) }) }),
+        insert: (row: { id: string }) => ({ select: () => ({ single: async () => ({ data: { id: row.id }, error: null }) }) }),
         update: () => ({ eq: async () => ({ error: null }) }),
       }),
     };

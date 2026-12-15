@@ -3,16 +3,30 @@
 // 503 asking them to call or email, Sentry gets the failure with a scrubbed
 // intake, and nothing downstream (consent, alerts, CRM push) runs for a lead
 // that does not exist.
+//
+// The route chooses the lead id, so a request that timed out after it
+// committed is found by looking the id up, and a retry can never store the
+// lead twice (the database answers 23505 on leads_pkey).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const LEAD = "3b0c6a51-7d2e-4f8a-9c1b-2e5d6f7a8b9c";
-
-type InsertOutcome = "ok" | "error" | "throw";
+/**
+ * What one insert request does on the server and what reaches the route:
+ * - "ok": stored, answered
+ * - "error": refused before storing (an outage), answered with an error
+ * - "throw": never reached the database (the request failed)
+ * - "commit-throw": stored, then the answer was lost (timeout, dropped connection)
+ * A row whose id is already stored is refused with 23505 on leads_pkey, as Postgres does.
+ */
+type InsertOutcome = "ok" | "error" | "throw" | "commit-throw";
 
 const state = vi.hoisted(() => ({
   configured: true,
-  outcomes: [] as InsertOutcome[],
+  outcomes: [] as ("ok" | "error" | "throw" | "commit-throw")[],
+  /** Whether each lookup by id answers ("ok") or fails ("fail"); default answers. */
+  lookups: [] as ("ok" | "fail")[],
   attempts: 0,
+  lookupCalls: 0,
+  leads: [] as Record<string, unknown>[],
   afterCallbacks: [] as (() => Promise<void> | void)[],
   captured: [] as { error: unknown; context: Record<string, unknown> }[],
   pushLead: vi.fn(async (..._args: unknown[]) => ({ personId: "person-1", opportunityId: "opp-1" })),
@@ -30,15 +44,32 @@ vi.mock("@/lib/site", async (importOriginal) => {
   return { ...actual, site: { ...actual.site, phone: "(415) 555-0100", email: "deals@corincommercial.com" } };
 });
 vi.mock("@/lib/supabase/server", () => {
+  const aborted = () => new DOMException("Supabase request timed out after 10000 ms", "AbortError");
   const db = {
     from: () => ({
-      insert: () => ({
+      insert: (row: Record<string, unknown>) => ({
         select: () => ({
           single: async () => {
-            const outcome = state.outcomes[state.attempts++] ?? "ok";
-            if (outcome === "throw") throw new TypeError("fetch failed: The operation was aborted due to timeout");
+            const outcome: InsertOutcome = state.outcomes[state.attempts++] ?? "ok";
+            if (outcome === "throw") throw new TypeError("fetch failed");
             if (outcome === "error") return { data: null, error: { code: "57P01", message: "terminating connection due to administrator command" } };
-            return { data: { id: LEAD }, error: null };
+            // leads.id defaults to gen_random_uuid() when the insert sends none.
+            const duplicate = row.id !== undefined && state.leads.some((l) => l.id === row.id);
+            if (!duplicate) state.leads.push({ ...row, id: row.id ?? crypto.randomUUID() });
+            if (outcome === "commit-throw") throw aborted();
+            return duplicate
+              ? { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "leads_pkey"' } }
+              : { data: { id: state.leads.at(-1)!.id }, error: null };
+          },
+        }),
+      }),
+      select: () => ({
+        eq: (_col: string, id: unknown) => ({
+          maybeSingle: async () => {
+            const mode = state.lookups[state.lookupCalls++] ?? "ok";
+            if (mode === "fail") throw aborted();
+            const found = state.leads.find((l) => l.id === id);
+            return { data: found ? { id: found.id } : null, error: null };
           },
         }),
       }),
@@ -121,7 +152,10 @@ function request(body: unknown) {
 beforeEach(() => {
   state.configured = true;
   state.outcomes = [];
+  state.lookups = [];
   state.attempts = 0;
+  state.lookupCalls = 0;
+  state.leads.length = 0;
   state.afterCallbacks.length = 0;
   state.captured.length = 0;
   state.pushLead.mockClear();
@@ -157,7 +191,8 @@ afterEach(() => {
 });
 
 /** Asserts the 503 the visitor gets and that nothing ran for the unsaved lead. */
-async function expectNotSaved(res: Response) {
+async function expectNotSaved(res: Response, opts: { rowsLeft?: number } = {}) {
+  expect(state.leads).toHaveLength(opts.rowsLeft ?? 0);
   expect(res.status).toBe(503);
   expect(res.headers.get("cache-control")).toBe("no-store");
   const body = await res.json();
@@ -178,25 +213,75 @@ describe("POST /api/qualify when the lead cannot be stored", () => {
     state.outcomes = ["error", "ok"];
     const res = await qualify.POST(request(fullBody));
     expect(res.status).toBe(200);
-    expect((await res.json()).leadId).toBe(LEAD);
     expect(state.attempts).toBe(2);
+    expect(state.leads).toHaveLength(1);
+    expect((await res.json()).leadId).toBe(state.leads[0]!.id);
     expect(state.captured).toHaveLength(0);
     expect(ledger.events).toHaveLength(1);
     expect(state.afterCallbacks.length).toBeGreaterThan(0);
   });
 
-  it("retries an insert that throws (a timed-out request) the same way", async () => {
+  it("retries an insert that never reached the database the same way", async () => {
     state.outcomes = ["throw", "ok"];
     const res = await qualify.POST(request(fullBody));
     expect(res.status).toBe(200);
     expect(state.attempts).toBe(2);
+    expect(state.leads).toHaveLength(1);
   });
 
-  it("answers 503 with a call-or-email message when the retry fails too, and reports a scrubbed intake to Sentry", async () => {
+  it("a first attempt that committed and then timed out is one lead and a 200, without a second insert", async () => {
+    state.outcomes = ["commit-throw"];
+    const res = await qualify.POST(request(fullBody));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(state.leads).toHaveLength(1);
+    expect(body.leadId).toBe(state.leads[0]!.id);
+    expect(state.attempts).toBe(1);
+    // A stored lead gets everything a stored lead gets.
+    expect(ledger.events).toEqual([expect.objectContaining({ leadId: body.leadId })]);
+    expect(state.afterCallbacks.length).toBeGreaterThan(0);
+    expect(state.captured).toHaveLength(0);
+  });
+
+  it("when the lookup after a lost answer fails too, the retry hits the stored row (23505) and it is still one lead and a 200", async () => {
+    state.outcomes = ["commit-throw", "ok"];
+    state.lookups = ["fail"];
+    const res = await qualify.POST(request(fullBody));
+    expect(res.status).toBe(200);
+    expect(state.attempts).toBe(2);
+    expect(state.leads).toHaveLength(1);
+    expect((await res.json()).leadId).toBe(state.leads[0]!.id);
+  });
+
+  it("both attempts committing and timing out is one lead and a 200, not a 503", async () => {
+    state.outcomes = ["commit-throw", "commit-throw"];
+    state.lookups = ["fail", "ok"];
+    const res = await qualify.POST(request(fullBody));
+    expect(res.status).toBe(200);
+    expect(state.attempts).toBe(2);
+    expect(state.leads).toHaveLength(1);
+    expect((await res.json()).leadId).toBe(state.leads[0]!.id);
+    expect(ledger.events).toHaveLength(1);
+    expect(state.captured).toHaveLength(0);
+  });
+
+  it("every insert carries the same route-chosen id, so a retry cannot add a row", async () => {
+    state.outcomes = ["commit-throw", "commit-throw"];
+    state.lookups = ["fail", "fail"];
+    // Neither answer nor either lookup arrived: the route cannot know, so it says 503,
+    // but the database still holds exactly one row, and Sentry gets its id to find it.
+    await expectNotSaved(await qualify.POST(request(fullBody)), { rowsLeft: 1 });
+    expect(state.leads).toHaveLength(1);
+    expect((state.captured[0]!.context.extra as { leadId: string }).leadId).toBe(state.leads[0]!.id);
+  });
+
+  it("answers 503 with a call-or-email message when nothing was stored, and reports a scrubbed intake to Sentry", async () => {
     state.outcomes = ["error", "throw"];
     const res = await qualify.POST(request(fullBody));
     await expectNotSaved(res);
     expect(state.attempts).toBe(2);
+    // Each failed attempt was checked against the database before giving up.
+    expect(state.lookupCalls).toBe(2);
 
     expect(state.captured).toHaveLength(1);
     const { error, context } = state.captured[0]!;
