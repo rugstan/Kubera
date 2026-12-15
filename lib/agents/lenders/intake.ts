@@ -663,26 +663,50 @@ function moneyMentions(text: string): Mention[] {
 // Ratios, lien, recourse and timing
 
 const NUM = String.raw`(\d{1,3}(?:\.\d{1,2})?)`;
-const PCT_SUFFIX = String.raw`\s?(?:%|percent|pct)?`;
-const LEAD = String.raw`\s*(?:ratio\s*)?(?:of|at|is|=|:|to|around|about|approx\.?|~|up to|max(?:imum)?|under|below)?\s*`;
+const PCT = String.raw`\s?(?:%|percent\b|pct\b)`;
+/** Words between a ratio's name and its number: "DSCR of at least 1.25", "LTV not to exceed 65%". */
+const LEAD_WORD = String.raw`ratio|of|at least|at most|at|is|=|:|around|about|approx\.?|~|up to|max(?:imum)?|min(?:imum)?|under|below|above|over|no (?:more|less|higher|lower) than|not (?:to )?exceed(?:ing)?|greater than|less than|between|targeting|target|to`;
+const LEAD = String.raw`\s*(?:(?:${LEAD_WORD})\s*){0,3}`;
+/** The second number of a range ("60-65%", "60 to 65%"), when nothing but a unit or punctuation follows it. */
+const RANGE_END = (num: string) => String.raw`(?:\s*(?:-|to)\s*${num}(?=\s?%|\s?(?:percent|pct|x)\b|\s*(?:[,;:)/]|\.(?!\d)|$)|\s+(?:and|with|or|plus)\b))?`;
 
-function ratio(text: string, names: string): number | null {
-  const after = new RegExp(String.raw`(?<![\d.])${NUM}(\s?(?:%|percent|pct))?\s*(?:max(?:imum)?\s+)?(?:${names})\b`, "i").exec(text);
-  // "1.25 LTV" with no percent sign is a stray coverage figure, not a leverage ratio.
-  if (after && (after[2] || Number(after[1]) >= 5)) return Number(after[1]);
-  const before = new RegExp(String.raw`\b(?:${names})\b${LEAD}${NUM}(?![\d.]*\s?x\b)${PCT_SUFFIX}`, "i").exec(text);
-  return before ? Number(before[1]) : null;
+/** A range reads as its higher end for leverage (the most the deal needs) and its lower end for coverage. */
+type RangeEnd = "high" | "low";
+function rangeValue(first: string | undefined, second: string | undefined, end: RangeEnd): number | null {
+  if (first === undefined) return null;
+  const a = Number(first);
+  const b = second === undefined ? null : Number(second);
+  if (b === null || !(b > a)) return a;
+  return end === "high" ? b : a;
 }
+
+function ratio(text: string, names: string, end: RangeEnd): number | null {
+  const after = new RegExp(String.raw`(?<![\d.])${NUM}(${PCT})?(?:\s*(?:-|to)\s*${NUM}(${PCT})?)?\s*(?:max(?:imum)?\s+)?(?:${names})\b`, "i").exec(text);
+  // "1.25 LTV" with no percent sign is a stray coverage figure, not a leverage ratio.
+  const afterValue = after ? rangeValue(after[1], after[3], end) : null;
+  if (after && afterValue !== null && (after[2] || after[4] || afterValue >= 5)) return afterValue;
+  const before = new RegExp(String.raw`\b(?:${names})\b${LEAD}${NUM}(?![\d.]*\s?x\b)(?:${PCT})?${RANGE_END(NUM)}`, "i").exec(text);
+  return before ? rangeValue(before[1], before[2], end) : null;
+}
+
+const DSCR_NUM = String.raw`(\d(?:\.\d{1,3})?)`;
+/** A return multiple, not a coverage ratio: "1.8x equity multiple", "a multiple of 2.1x". */
+const MULTIPLE_AFTER = /^\s*(?:equity|multiple|moic|return|em\b|levered|unlevered|profit|on (?:equity|cost|invested))/i;
+const MULTIPLE_BEFORE = /\b(?:multiple|moic|return|irr)\b[^.;,]{0,12}$/i;
 
 function findDscr(text: string): number | null {
   const names = String.raw`dscr|dsc|debt service coverage(?: ratio)?|coverage`;
-  const after = new RegExp(String.raw`(?<![\d.])(\d(?:\.\d{1,3})?)\s?x?\s*(?:${names})\b`, "i").exec(text);
-  if (after) return Number(after[1]);
-  const before = new RegExp(String.raw`\b(?:${names})\b${LEAD}(\d(?:\.\d{1,3})?)(?![\d.])\s?x?`, "i").exec(text);
-  if (before) return Number(before[1]);
-  // A bare "1.25x" is a coverage ratio in a loan description.
-  const bare = /(?<![\d.])(\d\.\d{1,3})\s?x\b/i.exec(text);
-  return bare ? Number(bare[1]) : null;
+  const after = new RegExp(String.raw`(?<![\d.])${DSCR_NUM}(?:\s?x)?(?:\s*(?:-|to)\s*${DSCR_NUM})?\s?x?\s*(?:${names})\b`, "i").exec(text);
+  if (after) return rangeValue(after[1], after[2], "low");
+  const before = new RegExp(String.raw`\b(?:${names})\b${LEAD}${DSCR_NUM}(?![\d.])\s?x?${RANGE_END(DSCR_NUM)}`, "i").exec(text);
+  if (before) return rangeValue(before[1], before[2], "low");
+  // A bare "1.25x" is a coverage ratio in a loan description, unless it is a return multiple.
+  for (const m of text.matchAll(/(?<![\d.])(\d\.\d{1,3})\s?x\b/gi)) {
+    const end = m.index + m[0].length;
+    if (MULTIPLE_AFTER.test(text.slice(end, end + 24)) || MULTIPLE_BEFORE.test(text.slice(Math.max(0, m.index - 24), m.index))) continue;
+    return Number(m[1]);
+  }
+  return null;
 }
 
 function findLien(text: string): LienPosition | null {
@@ -727,10 +751,14 @@ const NUMBER_WORDS: Readonly<Record<string, number>> = { one: 1, two: 2, three: 
 const NUMBER_WORD_RE = new RegExp(`\\b(${alternation(Object.keys(NUMBER_WORDS))})\\b`, "gi");
 const UNIT_DAYS = (unit: string) => (/^w/i.test(unit) ? 7 : /^mo/i.test(unit) ? 30 : 1);
 
+/** A span that is the loan's term, an interest-only period or a past event, not time to close. */
+const NOT_TIME_TO_CLOSE = String.raw`(?![- ]?(?:term|loan|bridge|io\b|interest|amort\w*|maturity|extension|lock\w*|seasoning|prepay\w*|hold|lease|old)\b|\s+(?:ago|later|earlier|prior)\b)`;
+
 function findCloseDays(text: string): number | null {
   const t = text.replace(NUMBER_WORD_RE, (w) => String(NUMBER_WORDS[w.toLowerCase()]));
-  const unit = String.raw`(days?|weeks?|wks?|months?|mos?)\b`;
-  const cue = String.raw`\b(?:clos(?:e|es|ed|ing)|fund(?:s|ed|ing)?)\b`;
+  const unit = String.raw`(days?|weeks?|wks?|months?|mos?)\b${NOT_TIME_TO_CLOSE}`;
+  // "closed" and "funded" describe something that already happened.
+  const cue = String.raw`\b(?:clos(?:e|es|ing)|fund(?:s|ing)?)\b`;
   const after = new RegExp(String.raw`${cue}[^.;\d$%]{0,30}?(\d{1,3})\s*-?\s*(?:business |calendar )?${unit}`, "i").exec(t);
   if (after) return Number(after[1]) * UNIT_DAYS(after[2]!);
   const before = new RegExp(String.raw`(?<![\d.])(\d{1,3})\s*-?\s*${unit}[^.;\d]{0,12}${cue}`, "i").exec(t);
@@ -762,9 +790,9 @@ export function parseLoanDescription(input: string): IntakeParse {
   raw.propertyValueCents = cents(pick("value") ?? pick("price"));
   raw.totalCostCents = cents(pick("cost"));
 
-  raw.ltvPct = ratio(text, String.raw`ltv|loan[- ]to[- ]value`);
-  raw.ltcPct = ratio(text, String.raw`ltc|loan[- ]to[- ]cost`);
-  raw.debtYieldPct = ratio(text, String.raw`debt yield|dy`);
+  raw.ltvPct = ratio(text, String.raw`ltv|loan[- ]to[- ]value`, "high");
+  raw.ltcPct = ratio(text, String.raw`ltc|loan[- ]to[- ]cost`, "high");
+  raw.debtYieldPct = ratio(text, String.raw`debt yield|dy`, "low");
   raw.dscr = findDscr(text);
 
   // Program, asset and lien describe the requested loan and the property today, not existing debt or the building's past.

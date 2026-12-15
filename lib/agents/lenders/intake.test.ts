@@ -322,6 +322,47 @@ describe("parseLoanDescription", () => {
   });
 
   it.each([
+    // A leverage range reads as its higher end, whichever side the name is on.
+    ["LTV 60-65%", "ltvPct", 65],
+    ["60-65% LTV", "ltvPct", 65],
+    ["LTV of 60 to 65%", "ltvPct", 65],
+    ["60% to 65% LTV", "ltvPct", 65],
+    ["LTC 70-75%", "ltcPct", 75],
+    ["LTV 60-65 and DSCR 1.2", "ltvPct", 65],
+    // A coverage range reads as its lower end.
+    ["DSCR 1.20-1.25x", "dscr", 1.2],
+    ["1.25-1.30x DSCR", "dscr", 1.25],
+    ["debt yield 8-9%", "debtYieldPct", 8],
+    ["DSCR of at least 1.25", "dscr", 1.25],
+    ["DSCR above 1.2x", "dscr", 1.2],
+    ["minimum DSCR of 1.3", "dscr", 1.3],
+    ["LTV no more than 70%", "ltvPct", 70],
+    ["LTV not to exceed 65%", "ltvPct", 65],
+    ["debt yield of at least 9%", "debtYieldPct", 9],
+  ] as const)("reads %j", (text, field, value) => {
+    expect(parseLoanDescription(text).profile[field]).toBe(value);
+  });
+
+  it("reads LTC against the total project cost, not hard costs", () => {
+    expect(worked("$12M construction loan, hard costs $15M, total project cost $20M").ltcPct).toBe(60);
+  });
+
+  it("does not read an equity multiple as a DSCR", () => {
+    expect(read("1.8x equity multiple, $4M bridge").set).toEqual({ program: "PRIVATE_BRIDGE", loanAmountCents: $(4_000_000) });
+    expect(parseLoanDescription("targeting a 2.1x multiple on equity, 1.3x DSCR").profile.dscr).toBe(1.3);
+  });
+
+  it.each([
+    "Sponsor closed on the property 6 months ago and now needs a $4M bridge refi",
+    "Looking for bridge funding, 24 month term",
+    "bought it 2 years ago, funded the renovation 3 months later",
+    "need a 36 month loan with 12 months interest only",
+    "closing costs paid, 5 year term",
+  ])("does not read a past event or the loan term as time to close: %j", (text) => {
+    expect(parseLoanDescription(text).profile.targetCloseDays).toBeNull();
+  });
+
+  it.each([
     ["$6M bridge to pay off the existing second lien", null],
     ["the existing first mortgage of $3M matures, need a $5M bridge", null],
     ["second lien behind the existing first mortgage", "second"],
