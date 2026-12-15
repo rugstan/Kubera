@@ -39,7 +39,8 @@ const { FakeAuthProvider } = await import("@/lib/auth/fake-provider");
 const { AuthError } = await import("@/lib/auth/provider");
 const { setAuthServices, sessionSigningKey } = await import("@/lib/auth/server");
 const { SESSION_COOKIE, LOGIN_COOKIE, decodeSession } = await import("@/lib/auth/session");
-const { emailKey, PORTAL_USE_LINK, FAILED_SIGN_IN_MIN_MS, failedSignInTiming } = await import("@/lib/auth/flows");
+const { identifierKey, PORTAL_USE_LINK, FAILED_SIGN_IN_MIN_MS, failedSignInTiming } = await import("@/lib/auth/flows");
+const { createHash, createHmac } = await import("node:crypto");
 const { setRateLimiter, MemoryRateLimiter } = await import("@/lib/ratelimit");
 const { totp } = await import("@/lib/auth/totp");
 type AuthServicesT = import("@/lib/auth/server").AuthServices;
@@ -161,12 +162,23 @@ describe("signInWithPasswordAction", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it("audits failures with a hash of the identifier only", async () => {
+  it("audits a failure for a known account with a keyed hash of what was typed, never the name itself", async () => {
     await signIn("pat@corin.test", "wrong horse battery");
-    const [row] = failures();
-    expect(row).toMatchObject({ actorId: null, actorLabel: "Password sign-in", detail: { method: "password", reason: "invalid_credentials", identifier: emailKey("pat@corin.test") } });
-    expect(JSON.stringify(row)).not.toContain("pat@corin.test");
-    expect(row?.ipHash).toEqual(expect.any(String));
+    await signIn("Pat.Lee", "wrong horse battery");
+    const [byEmail, byUsername] = failures();
+    expect(byEmail).toMatchObject({ actorId: null, actorLabel: "Password sign-in", detail: { method: "password", reason: "invalid_credentials", identifier: identifierKey("pat@corin.test") } });
+    expect(byUsername?.detail).toMatchObject({ identifier: identifierKey("pat.lee") });
+    expect(JSON.stringify(failures())).not.toMatch(/pat@corin\.test|pat\.lee/i);
+    expect(byEmail?.ipHash).toEqual(expect.any(String));
+  });
+
+  it("records nothing about what was typed when it matches no account (it may be a password typed into the wrong field)", async () => {
+    await signIn("nobody.here", PASSWORD);
+    await signIn("nobody@corin.test", PASSWORD);
+    await signIn("copper kettle harbor 99", PASSWORD);
+    await signIn("new.hire", "");
+    expect(failures()).toHaveLength(4);
+    for (const row of failures()) expect(row.detail).toEqual({ method: "password", reason: "invalid_credentials" });
   });
 
   it("limits attempts per identifier: the sixth try in 15 minutes is refused even with the right password", async () => {
@@ -246,7 +258,7 @@ describe("signInWithPasswordAction", () => {
   });
 
   it("answers unavailable when the username lookup fails", async () => {
-    vi.spyOn(directory, "emailForLogin").mockRejectedValueOnce(new Error("db down"));
+    vi.spyOn(directory, "lookupLogin").mockRejectedValueOnce(new Error("db down"));
     expect((await signIn("pat.lee", PASSWORD)).error).toBe("unavailable");
   });
 
@@ -266,6 +278,16 @@ describe("signInWithPasswordAction", () => {
   it("is unavailable when sign-in is not configured", async () => {
     setAuthServices(null);
     expect((await signIn("pat@corin.test", PASSWORD)).error).toBe("unavailable");
+  });
+});
+
+describe("identifierKey", () => {
+  it("is an HMAC under the server's session secret, not a plain hash anyone can recompute from a list of names", () => {
+    const key = identifierKey("pat@corin.test");
+    expect(key).toMatch(/^[0-9a-f]{32}$/);
+    expect(identifierKey("  PAT@corin.test ")).toBe(key);
+    expect(key).not.toBe(createHash("sha256").update("pat@corin.test").digest("hex").slice(0, 32));
+    expect(key).toBe(createHmac("sha256", sessionSigningKey()).update("corin:login-identifier:pat@corin.test").digest("hex").slice(0, 32));
   });
 });
 

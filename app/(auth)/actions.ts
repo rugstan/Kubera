@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { auditQuietly } from "@/lib/auth/audit";
 import { clearSessionCookie, requestFingerprint, requestRateKey, sessionForMutation, writeSessionCookie } from "@/lib/auth/dal";
-import { completeSignIn, emailKey, limited, padFailedSignIn, readPendingLogin, releaseLimit, setPendingLogin } from "@/lib/auth/flows";
+import { completeSignIn, identifierKey, limited, padFailedSignIn, readPendingLogin, releaseLimit, setPendingLogin } from "@/lib/auth/flows";
 import { isAuthError } from "@/lib/auth/provider";
 import { authServices } from "@/lib/auth/server";
 import { renewStored, safeNextPath } from "@/lib/auth/session";
@@ -20,8 +20,9 @@ import { site } from "@/lib/site";
 // until a password is saved (lib/auth/dal.ts).
 //
 // Passwords never reach a log line, an audit row or a URL: the sign-in form
-// posts to a server action and failures are recorded with a hash of what was
-// typed as the username or email.
+// posts to a server action, and a failure is recorded with a keyed hash of
+// what was typed only when it matched an account (otherwise it may be a
+// password typed into the username field, and nothing of it is kept).
 
 const emailSchema = z.email().max(200);
 const codeSchema = z.string().trim().regex(/^\d{6}$/);
@@ -63,9 +64,16 @@ async function attemptPasswordSignIn(formData: FormData): Promise<PasswordSignIn
   if (!services) return { ...keep, error: "unavailable" };
 
   const fp = await requestFingerprint();
-  const idKey = emailKey(identifier);
-  const failed = (reason: "invalid_credentials" | "rate_limited" | "unavailable", detail: { identifier?: string } = { identifier: idKey }) =>
-    auditQuietly(services.audit, { actorId: null, actorLabel: "Password sign-in", action: "auth.sign_in_failed", detail: { method: "password", reason, ...detail }, ...fp });
+  const idKey = identifierKey(identifier);
+  /** `known`: what was typed matched an account, so its keyed hash may be recorded. */
+  const failed = (reason: "invalid_credentials" | "rate_limited" | "unavailable", known = false) =>
+    auditQuietly(services.audit, {
+      actorId: null,
+      actorLabel: "Password sign-in",
+      action: "auth.sign_in_failed",
+      detail: { method: "password", reason, ...(known ? { identifier: idKey } : {}) },
+      ...fp,
+    });
 
   // Each attempt is counted up front against the address and against what was
   // typed (a username and its email count separately, so the limit never ties
@@ -77,7 +85,7 @@ async function attemptPasswordSignIn(formData: FormData): Promise<PasswordSignIn
   ];
   for (const l of limits) {
     if (await limited(l.key, l.limit, 15 * MIN)) {
-      await failed("rate_limited", {});
+      await failed("rate_limited");
       return { ...keep, error: "rate_limited" };
     }
   }
@@ -87,29 +95,30 @@ async function attemptPasswordSignIn(formData: FormData): Promise<PasswordSignIn
     return { ...keep, error: "invalid" };
   }
 
-  let email: string | null;
+  let account: Awaited<ReturnType<typeof services.directory.lookupLogin>>;
   try {
-    email = await services.directory.emailForLogin(identifier);
+    account = await services.directory.lookupLogin(identifier);
   } catch (err) {
     console.error("[auth] username lookup failed:", err instanceof Error ? err.message : err);
     await failed("unavailable");
     return { ...keep, error: "unavailable" };
   }
-  if (!email) {
+  if (!account) {
     await failed("invalid_credentials");
     return { ...keep, error: "invalid" };
   }
+  const known = account.userId !== null;
 
   let destination: string;
   try {
-    const session = await services.provider.signInWithPassword(email, password);
+    const session = await services.provider.signInWithPassword(account.email, password);
     for (const l of limits) await releaseLimit(l.key, l.limit, 15 * MIN);
     destination = await completeSignIn(services, session, next);
   } catch (err) {
     if (!isAuthError(err)) throw err;
     const reason = err.code === "invalid_credentials" ? "invalid_credentials" : err.code === "rate_limited" ? "rate_limited" : "unavailable";
     if (reason === "unavailable") console.error("[auth] password sign-in failed:", err.code);
-    await failed(reason);
+    await failed(reason, known);
     return { ...keep, error: reason === "invalid_credentials" ? "invalid" : reason };
   }
   redirect(destination);
@@ -126,7 +135,7 @@ export async function sendResetCodeAction(formData: FormData): Promise<void> {
   const services = authServices();
   if (!services) redirect(back("unavailable"));
 
-  if ((await limited(`auth:send:ip:${await requestRateKey()}`, 10, 15 * MIN)) || (await limited(`auth:send:email:${emailKey(email)}`, 5, 15 * MIN))) {
+  if ((await limited(`auth:send:ip:${await requestRateKey()}`, 10, 15 * MIN)) || (await limited(`auth:send:email:${identifierKey(email)}`, 5, 15 * MIN))) {
     redirect(back("rate_limited"));
   }
 
@@ -147,7 +156,7 @@ export async function verifyCodeAction(formData: FormData): Promise<void> {
 
   const services = authServices();
   if (!services) redirect("/login/reset?error=unavailable");
-  if (await limited(`auth:verify:email:${emailKey(pending.email)}`, 10, 15 * MIN)) redirect("/login/verify?error=rate_limited");
+  if (await limited(`auth:verify:email:${identifierKey(pending.email)}`, 10, 15 * MIN)) redirect("/login/verify?error=rate_limited");
 
   let destination: string;
   try {

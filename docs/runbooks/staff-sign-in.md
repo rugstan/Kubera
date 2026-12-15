@@ -53,7 +53,7 @@ Create new staff accounts the same way: without a password, or with a long rando
 | Action | When | Detail |
 | --- | --- | --- |
 | `auth.sign_in` | Password or emailed code accepted | `method`: `password` or `email_code` |
-| `auth.sign_in_failed` | Wrong password, unknown account, limit reached | `reason`, `identifier`: a hash of what was typed (never the username or email itself) |
+| `auth.sign_in_failed` | Wrong password, unknown account, limit reached | `reason` (`invalid_credentials`, `rate_limited`, `unavailable`). `identifier` only when what was typed matched an account: a keyed hash (HMAC under the session-cookie secret), never the username or email itself. Nothing of an unknown identifier is kept, since it may be a password typed into the wrong field. |
 | `auth.password_changed` | Password saved | `via`: `email_code` (first password or reset) or `settings` |
 | `auth.username_changed` | Username saved | `previous`, `username` |
 | `auth.mfa_failed` | Wrong authenticator code on the password form | `purpose`: `password_change` |
@@ -62,7 +62,7 @@ Create new staff accounts the same way: without a password, or with a long rando
 
 No new environment variables or secrets.
 
-1. Apply `supabase/migrations/20261105170000_int_profile_usernames.sql`. It is additive: a nullable `profiles.username` column, its format check and unique index, and no update right on it for signed-in users. Until it is applied, email and password sign-in works, username sign-in is off, the security page says usernames are not switched on, and the server logs one warning.
+1. Apply `supabase/migrations/20261105170000_int_profile_usernames.sql`. It is additive: a nullable `profiles.username` column, its format check and unique index, no update right on it for signed-in users, and the sign-in lookup function `staff_login_lookup`, which only the service role may call. Until it is applied, email and password sign-in works, username sign-in is off, the security page says usernames are not switched on, and the server logs one warning.
 2. Confirm GoTrue accepts email and password sign-in. It does if the emailed code works today (the email provider, `GOTRUE_EXTERNAL_EMAIL_ENABLED`, is on by default). The SMTP settings stay as they are; email is now only used for the set-up and reset code.
 3. **VERIFY** that GoTrue's "secure password change" (`GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION`) is off, its default. If it is on, a password change from a session older than 24 hours is refused and the page tells the person to sign out and in again.
 4. Optional: GoTrue's own minimum password length (`GOTRUE_PASSWORD_MIN_LENGTH`, default 6) is below the app's 12. The app enforces its policy either way.
@@ -74,6 +74,6 @@ No new environment variables or secrets.
 - `/login` and its action: `app/(auth)/login/`, `signInWithPasswordAction` in `app/(auth)/actions.ts`.
 - Reset path: `app/(auth)/login/reset/`, `/login/verify`, `/auth/confirm`; the session mark that keeps it on the security page is in `lib/auth/session.ts` and `lib/auth/dal.ts`.
 - Security page: `app/(staff)/settings/security/`.
-- Username lookup for sign-in: `emailForLogin` in `lib/auth/directory.ts` (input with an @ is an email, anything else a username).
+- Account lookup for sign-in: `lookupLogin` in `lib/auth/directory.ts`, which calls the server-only database function `staff_login_lookup` (input with an @ is an email, anything else a username). It is an RPC, so what was typed travels in a POST body and never in a URL or access log.
 - Provider calls: `signInWithPassword` and `updatePassword` in `lib/auth/supabase-provider.ts`.
 - Demo accounts (fake auth, never production): `lib/auth/demo.ts`, public demo password and TOTP secret.

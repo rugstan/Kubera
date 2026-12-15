@@ -1,6 +1,7 @@
 // Applies every migration to PGlite (with Supabase's default grants) and checks
-// profiles.username: the format check, uniqueness, who can read it, and that
-// only the server (service role) can set it. The migration is additive and
+// profiles.username: the format check, uniqueness, who can read it, that
+// only the server (service role) can set it, and the server-only sign-in
+// lookup function. The migration is additive and
 // safe to apply twice, since the owner applies it by hand.
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -23,10 +24,11 @@ let db: PGlite;
 const rows = async <T>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
 const usernameOf = async (id: string) => (await rows<{ u: string | null }>(`select username as u from public.profiles where id = $1`, [id]))[0]?.u;
 
-async function as<T>(who: keyof typeof IDS | "service_role", aal: "aal1" | "aal2", fn: () => Promise<T>): Promise<T> {
-  const claims = who === "service_role" ? { role: "service_role" } : { sub: IDS[who], role: "authenticated", aal };
+async function as<T>(who: keyof typeof IDS | "service_role" | "anon", aal: "aal1" | "aal2", fn: () => Promise<T>): Promise<T> {
+  const role = who === "service_role" || who === "anon" ? who : "authenticated";
+  const claims = role === "authenticated" ? { sub: IDS[who as keyof typeof IDS], role, aal } : { role };
   await db.query(`select set_config('request.jwt.claims', $1, false)`, [JSON.stringify(claims)]);
-  await db.exec(`set role ${who === "service_role" ? "service_role" : "authenticated"}`);
+  await db.exec(`set role ${role}`);
   try {
     return await fn();
   } finally {
@@ -84,6 +86,13 @@ describe("profiles.username migration", () => {
     expect(await as("analyst", "aal2", () => rows<{ username: string | null }>(`select username from public.profiles where id = $1`, [IDS.broker]))).toEqual([{ username: "demo.broker" }]);
     expect(await as("analyst", "aal1", () => rows(`select username from public.profiles where id = $1`, [IDS.broker]))).toEqual([]);
     expect(await as("borrower", "aal1", () => rows(`select username from public.profiles where id = $1`, [IDS.broker]))).toEqual([]);
+    // Their own row, without MFA too.
+    expect(await as("broker", "aal1", () => rows(`select username from public.profiles where id = $1`, [IDS.broker]))).toEqual([{ username: "demo.broker" }]);
+    expect(await as("borrower", "aal1", () => rows(`select id, username from public.profiles`))).toEqual([{ id: IDS.borrower, username: null }]);
+  });
+
+  it("refuses anonymous reads of profiles, usernames included", async () => {
+    await expect(as("anon", "aal1", () => rows(`select username from public.profiles`))).rejects.toThrow(/permission denied/);
   });
 
   it("refuses username writes made with a user's own token, for their own row or anyone else's, even an admin's", async () => {
@@ -106,6 +115,29 @@ describe("profiles.username migration", () => {
     await as("service_role", "aal1", () => db.query(`update public.profiles set username = 'alex' where id = $1`, [IDS.analyst]));
     expect(await usernameOf(IDS.analyst)).toBe("alex");
     expect(await as("service_role", "aal1", () => rows<{ email: string }>(`select email from public.profiles where username = 'alex'`))).toEqual([{ email: "analyst@corin.test" }]);
+  });
+
+  it("staff_login_lookup finds the sign-in email for a username or an email, in any case", async () => {
+    const lookup = (identifier: string) =>
+      as("service_role", "aal1", () => rows<{ user_id: string; email: string }>(`select user_id, email from public.staff_login_lookup($1)`, [identifier]));
+    expect(await lookup("demo.broker")).toEqual([{ user_id: IDS.broker, email: "broker@corin.test" }]);
+    expect(await lookup("  Demo.Broker ")).toEqual([{ user_id: IDS.broker, email: "broker@corin.test" }]);
+    expect(await lookup("Broker@Corin.TEST")).toEqual([{ user_id: IDS.broker, email: "broker@corin.test" }]);
+    expect(await lookup("nobody")).toEqual([]);
+    expect(await lookup("nobody@corin.test")).toEqual([]);
+    // A username is never matched as an email, nor an email as a username.
+    expect(await lookup("broker")).toEqual([]);
+  });
+
+  it("staff_login_lookup is for the server only, with a pinned search_path", async () => {
+    for (const who of ["anon", "borrower", "analyst"] as const) {
+      await expect(as(who, "aal2", () => rows(`select * from public.staff_login_lookup('demo.broker')`)), who).rejects.toThrow(/permission denied/);
+    }
+    const [fn] = await rows<{ config: string[] | null; definer: boolean }>(
+      `select proconfig as config, prosecdef as definer from pg_proc where proname = 'staff_login_lookup' and pronamespace = 'public'::regnamespace`,
+    );
+    expect(fn?.config).toEqual(["search_path=\"\""]);
+    expect(fn?.definer).toBe(false);
   });
 
   it("applies cleanly a second time and adds no funds or draw columns", async () => {

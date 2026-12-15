@@ -191,7 +191,7 @@ describe("saveUsernameAction", () => {
     await signIn();
     expect(await saveUsername("  Pat.L-2 ")).toEqual({ redirect: "/settings/security?saved=username" });
     expect(await directory.usernameOf(userId)).toEqual({ supported: true, username: "pat.l-2" });
-    expect(await directory.emailForLogin("pat.l-2")).toBe("pat@corin.test");
+    expect(await directory.lookupLogin("pat.l-2")).toMatchObject({ email: "pat@corin.test" });
     expect(audit.events.find((e) => e.action === "auth.username_changed")).toMatchObject({ actorId: userId, detail: { previous: "pat.lee", username: "pat.l-2" } });
   });
 

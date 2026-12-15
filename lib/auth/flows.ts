@@ -1,13 +1,13 @@
 import "server-only";
 import { cookies } from "next/headers";
 import { connection } from "next/server";
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { rateLimiter } from "@/lib/ratelimit";
 import { resolveAuthMode } from "./config";
 import { auditQuietly } from "./audit";
 import { clearSessionCookie, requestFingerprint, writeSessionCookie } from "./dal";
 import { displayName, requiresMfa } from "./policy";
-import type { AuthServices } from "./server";
+import { sessionSigningKey, type AuthServices } from "./server";
 import {
   LOGIN_COOKIE,
   LOGIN_COOKIE_MAX_AGE_SECONDS,
@@ -30,9 +30,14 @@ export const STAFF_HOME = "/pipeline";
 /** Where a borrower or partner who tried the staff sign-in is sent: the portal, told to use their secure link. */
 export const PORTAL_USE_LINK = "/portal?state=use_link";
 
-/** Hashed key for rate limits, logs and audit rows, so raw emails and usernames never become cache or limiter keys. */
-export function emailKey(email: string): string {
-  return createHash("sha256").update(email.trim().toLowerCase()).digest("hex").slice(0, 32);
+/**
+ * Key for a typed username or email in rate-limit keys and audit rows, so the
+ * name itself is never stored. An HMAC under the session-cookie secret (no
+ * new secret): a plain hash could be reversed by hashing a list of likely
+ * names, or a password someone typed into the username field.
+ */
+export function identifierKey(identifier: string): string {
+  return createHmac("sha256", sessionSigningKey()).update(`corin:login-identifier:${identifier.trim().toLowerCase()}`).digest("hex").slice(0, 32);
 }
 
 export async function limited(key: string, limit: number, windowMs: number): Promise<boolean> {
