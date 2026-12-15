@@ -11,21 +11,93 @@ import { renewStored, safeNextPath } from "@/lib/auth/session";
 import { site } from "@/lib/site";
 
 // Sign-in server actions. Each one re-reads the request state itself (never
-// trusting hidden fields for identity) and answers unknown emails exactly
+// trusting hidden fields for identity) and answers unknown accounts exactly
 // like known ones, so the forms never reveal who has an account.
+//
+// Staff sign in with a username or email and a password, then TOTP (/mfa).
+// The emailed code and magic link only set or reset a password: they lead
+// through TOTP to /settings/security, and that session opens nothing else
+// until a password is saved (lib/auth/dal.ts).
+//
+// Passwords never reach a log line, an audit row or a URL: the sign-in form
+// posts to a server action and failures are recorded with a hash of what was
+// typed as the username or email.
 
 const emailSchema = z.email().max(200);
 const codeSchema = z.string().trim().regex(/^\d{6}$/);
 const MIN = 60_000;
+/** Far beyond bcrypt's 72 bytes: anything longer is not a password anyone set here. */
+const PASSWORD_MAX_CHARS = 1024;
 
 function nextFrom(formData: FormData): string {
   const raw = formData.get("next");
   return typeof raw === "string" && raw ? safeNextPath(raw) : "";
 }
 
-export async function sendCodeAction(formData: FormData): Promise<void> {
+// --- Username or email + password -------------------------------------------------------
+
+export type PasswordSignInState = {
+  error?: "invalid" | "rate_limited" | "unavailable";
+  /** What was typed as the username or email, so the form keeps it. Never the password. */
+  identifier?: string;
+};
+
+export async function signInWithPasswordAction(_prev: PasswordSignInState, formData: FormData): Promise<PasswordSignInState> {
   const next = nextFrom(formData);
-  const back = (error: string) => `/login?error=${error}${next ? `&next=${encodeURIComponent(next)}` : ""}`;
+  const rawIdentifier = formData.get("identifier");
+  const rawPassword = formData.get("password");
+  const identifier = typeof rawIdentifier === "string" ? rawIdentifier.trim().slice(0, 200) : "";
+  const password = typeof rawPassword === "string" ? rawPassword : "";
+  const keep = { identifier };
+
+  const services = authServices();
+  if (!services) return { ...keep, error: "unavailable" };
+
+  const fp = await requestFingerprint();
+  const idKey = emailKey(identifier);
+  if ((await limited(`auth:password:ip:${fp.ipHash ?? "unknown"}`, 10, 15 * MIN)) || (await limited(`auth:password:id:${idKey}`, 5, 15 * MIN))) {
+    return { ...keep, error: "rate_limited" };
+  }
+  const failed = (reason: "invalid_credentials" | "rate_limited" | "unavailable") =>
+    auditQuietly(services.audit, { actorId: null, actorLabel: "Password sign-in", action: "auth.sign_in_failed", detail: { method: "password", reason, identifier: idKey }, ...fp });
+
+  if (!identifier || !password || password.length > PASSWORD_MAX_CHARS) {
+    await failed("invalid_credentials");
+    return { ...keep, error: "invalid" };
+  }
+
+  let email: string | null;
+  try {
+    email = await services.directory.emailForLogin(identifier);
+  } catch (err) {
+    console.error("[auth] username lookup failed:", err instanceof Error ? err.message : err);
+    return { ...keep, error: "unavailable" };
+  }
+  if (!email) {
+    await failed("invalid_credentials");
+    return { ...keep, error: "invalid" };
+  }
+  // A username and its email share the account's budget of attempts.
+  if (emailKey(email) !== idKey && (await limited(`auth:password:id:${emailKey(email)}`, 5, 15 * MIN))) return { ...keep, error: "rate_limited" };
+
+  let destination: string;
+  try {
+    const session = await services.provider.signInWithPassword(email, password);
+    destination = await completeSignIn(services, session, next);
+  } catch (err) {
+    if (!isAuthError(err)) throw err;
+    const reason = err.code === "invalid_credentials" ? "invalid_credentials" : err.code === "rate_limited" ? "rate_limited" : "unavailable";
+    if (reason === "unavailable") console.error("[auth] password sign-in failed:", err.code);
+    await failed(reason);
+    return { ...keep, error: reason === "invalid_credentials" ? "invalid" : reason };
+  }
+  redirect(destination);
+}
+
+// --- Set up or reset a password: emailed code or magic link ---------------------------------
+
+export async function sendResetCodeAction(formData: FormData): Promise<void> {
+  const back = (error: string) => `/login/reset?error=${error}`;
   const parsed = emailSchema.safeParse(String(formData.get("email") ?? "").trim().toLowerCase());
   if (!parsed.success) redirect(back("email"));
   const email = parsed.data;
@@ -39,33 +111,31 @@ export async function sendCodeAction(formData: FormData): Promise<void> {
   }
 
   try {
-    const confirm = new URL("/auth/confirm", site.siteUrl);
-    if (next) confirm.searchParams.set("next", next);
-    await services.provider.sendEmailOtp(email, { redirectTo: confirm.toString() });
+    await services.provider.sendEmailOtp(email, { redirectTo: new URL("/auth/confirm", site.siteUrl).toString() });
   } catch (err) {
     redirect(back(isAuthError(err) && err.code === "rate_limited" ? "rate_limited" : "unavailable"));
   }
-  await setPendingLogin({ email, next, sentAt: Math.floor(Date.now() / 1000) });
+  await setPendingLogin({ email, next: "", sentAt: Math.floor(Date.now() / 1000) });
   redirect("/login/verify");
 }
 
 export async function verifyCodeAction(formData: FormData): Promise<void> {
   const pending = await readPendingLogin();
-  if (!pending) redirect("/login?error=expired");
+  if (!pending) redirect("/login/reset?error=expired");
   const code = codeSchema.safeParse(formData.get("code"));
   if (!code.success) redirect("/login/verify?error=code");
 
   const services = authServices();
-  if (!services) redirect("/login?error=unavailable");
+  if (!services) redirect("/login/reset?error=unavailable");
   if (await limited(`auth:verify:email:${emailKey(pending.email)}`, 10, 15 * MIN)) redirect("/login/verify?error=rate_limited");
 
   let destination: string;
   try {
     const session = await services.provider.verifyEmailOtp(pending.email, code.data);
-    destination = await completeSignIn(services, session, pending.next);
+    destination = await completeSignIn(services, session, pending.next, { passwordSetup: true });
   } catch (err) {
     if (!isAuthError(err)) throw err;
-    await auditQuietly(services.audit, { actorId: null, actorLabel: pending.email, action: "auth.sign_in_failed", detail: { reason: err.code }, ...(await requestFingerprint()) });
+    await auditQuietly(services.audit, { actorId: null, actorLabel: pending.email, action: "auth.sign_in_failed", detail: { method: "email_code", reason: err.code }, ...(await requestFingerprint()) });
     redirect(`/login/verify?error=${err.code === "rate_limited" ? "rate_limited" : err.code === "unavailable" ? "unavailable" : "invalid_code"}`);
   }
   redirect(destination);
@@ -75,19 +145,19 @@ export async function verifyCodeAction(formData: FormData): Promise<void> {
 export async function confirmLinkAction(formData: FormData): Promise<void> {
   const tokenHash = String(formData.get("token_hash") ?? "");
   const next = nextFrom(formData);
-  if (!/^[A-Za-z0-9_-]{16,200}$/.test(tokenHash)) redirect("/login?error=link");
+  if (!/^[A-Za-z0-9_-]{16,200}$/.test(tokenHash)) redirect("/login/reset?error=link");
   const services = authServices();
-  if (!services) redirect("/login?error=unavailable");
+  if (!services) redirect("/login/reset?error=unavailable");
   const { ipHash } = await requestFingerprint();
-  if (await limited(`auth:link:ip:${ipHash ?? "unknown"}`, 20, 15 * MIN)) redirect("/login?error=rate_limited");
+  if (await limited(`auth:link:ip:${ipHash ?? "unknown"}`, 20, 15 * MIN)) redirect("/login/reset?error=rate_limited");
 
   let destination: string;
   try {
     const session = await services.provider.verifyMagicLink(tokenHash);
-    destination = await completeSignIn(services, session, next);
+    destination = await completeSignIn(services, session, next, { passwordSetup: true });
   } catch (err) {
     if (!isAuthError(err)) throw err;
-    redirect("/login?error=link");
+    redirect("/login/reset?error=link");
   }
   redirect(destination);
 }
