@@ -103,6 +103,21 @@ export function mapPasswordUpdateError(err: Pick<SupabaseAuthError, "code" | "st
 /** Errors that mean "no such account / signups closed": swallowed so sign-in never reveals who has an account. */
 const SILENT_SEND_ERRORS = new Set(["otp_disabled", "signup_disabled", "user_not_found", "email_address_not_authorized"]);
 
+/**
+ * GoTrue's email send limits: the wait between two codes for one address, and
+ * the hourly cap on emails sent. Only an address with an account gets that
+ * far (an unknown one stops at otp_disabled), so answering them differently
+ * would tell the reset form's user that the account exists. They are
+ * swallowed too, with a warning for the operator; the person sees the usual
+ * "check your email" and can ask again later. GoTrue's per-address request
+ * limit (over_request_rate_limit) does not depend on the account and is
+ * still shown.
+ */
+function isEmailSendLimit(error: { code?: string; status?: number; message?: string }): boolean {
+  if (error.code === "over_email_send_rate_limit") return true;
+  return error.status === 429 && /only request this (after|once every)/i.test(error.message ?? "");
+}
+
 function toSession(session: Pick<Session, "access_token" | "refresh_token" | "expires_at" | "expires_in"> & { user: { id: string; email?: string } }): AuthSession {
   const expiresAt = session.expires_at ?? Math.floor(Date.now() / 1000) + (session.expires_in ?? 3600);
   return {
@@ -143,6 +158,10 @@ export class SupabaseAuthProvider implements AuthProvider {
     });
     if (!error) return;
     if (error.code && SILENT_SEND_ERRORS.has(error.code)) return;
+    if (isEmailSendLimit(error)) {
+      console.warn(`[auth] reset code not sent: the identity provider's email send limit was reached (${error.code ?? error.status}).`);
+      return;
+    }
     throw mapSupabaseError(error);
   }
 

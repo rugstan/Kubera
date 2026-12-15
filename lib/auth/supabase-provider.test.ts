@@ -83,10 +83,28 @@ describe("SupabaseAuthProvider", () => {
     expect(signInWithOtp).toHaveBeenCalledWith({ email: "pat@corin.test", options: { shouldCreateUser: false, emailRedirectTo: "https://corincommercial.com/auth/confirm" } });
   });
 
-  it("surfaces rate limits on send", async () => {
-    const signInWithOtp = vi.fn().mockResolvedValue({ error: { code: "over_email_send_rate_limit", status: 429, message: "slow down" } });
+  it("swallows the email send limits, which only known accounts reach, so the reset form does not reveal who has an account", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const signInWithOtp = vi
+      .fn()
+      .mockResolvedValueOnce({ error: { code: "over_email_send_rate_limit", status: 429, message: "For security purposes, you can only request this after 42 seconds." } })
+      .mockResolvedValueOnce({ error: { code: "over_email_send_rate_limit", status: 429, message: "Email rate limit exceeded" } })
+      .mockResolvedValueOnce({ error: { status: 429, message: "For security purposes, you can only request this once every 60 seconds" } });
+    const p = new SupabaseAuthProvider({ url: "u", anonKey: "k" }, () => fakeClient({ signInWithOtp }));
+    for (let i = 0; i < 3; i++) await expect(p.sendEmailOtp("pat@corin.test", { redirectTo: "https://x" })).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(warn.mock.calls.flat().join(" ")).not.toContain("pat@corin.test");
+    warn.mockRestore();
+  });
+
+  it("still surfaces a request limit that does not depend on the account, and outages", async () => {
+    const signInWithOtp = vi
+      .fn()
+      .mockResolvedValueOnce({ error: { code: "over_request_rate_limit", status: 429, message: "Request rate limit reached" } })
+      .mockResolvedValueOnce({ error: { code: "unexpected_failure", status: 500, message: "boom" } });
     const p = new SupabaseAuthProvider({ url: "u", anonKey: "k" }, () => fakeClient({ signInWithOtp }));
     await expect(p.sendEmailOtp("pat@corin.test", { redirectTo: "https://x" })).rejects.toMatchObject({ code: "rate_limited" });
+    await expect(p.sendEmailOtp("pat@corin.test", { redirectTo: "https://x" })).rejects.toMatchObject({ code: "unavailable" });
   });
 
   it("maps verified sessions, lower-cases emails and reads aal", async () => {

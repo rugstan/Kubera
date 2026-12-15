@@ -30,6 +30,8 @@ On `/login`, choose **Set up or reset your password** (`/login/reset`):
 
 Every staff member does this once after the password sign-in ships, because no one has a password yet. The emailed code never signs anyone in to staff pages by itself.
 
+If no email arrives: GoTrue sends at most one code per address per minute and has an hourly cap on emails. When either is reached the form still says to check email (an error there would show that the address has an account) and the server logs `reset code not sent: the identity provider's email send limit was reached`. Wait a minute and ask again; if the log shows the hourly cap, raise GoTrue's email rate limit or wait for the hour to pass.
+
 ## Settings → Sign-in and security (`/settings/security`)
 
 Every staff member can open it.
