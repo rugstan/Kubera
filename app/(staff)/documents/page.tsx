@@ -40,7 +40,7 @@ async function DocumentList({ searchParams }: { searchParams: SearchParams }) {
   const ctx = await requireStaff("/documents");
   const dealId = z.uuid().safeParse(sp.deal).data;
   const kind = typeof sp.kind === "string" && sp.kind in DOCUMENT_KIND_LABELS ? sp.kind : undefined;
-  const docs = await listDocuments(ctx, { dealId, kind });
+  const { documents: docs, dealNamesUnavailable } = await listDocuments(ctx, { dealId, kind });
 
   return (
     <div className="bento overflow-hidden">
@@ -68,6 +68,11 @@ async function DocumentList({ searchParams }: { searchParams: SearchParams }) {
           </Link>
         ) : null}
       </form>
+      {dealNamesUnavailable ? (
+        <p role="status" className="border-b border-hairline px-4 py-3 text-[14px] text-titanium">
+          Deal names are unavailable right now, so the files are listed without them. Reload the page to try again.
+        </p>
+      ) : null}
       {docs.length === 0 ? (
         <p className="p-10 text-center text-titanium">No documents match.</p>
       ) : (
@@ -99,6 +104,8 @@ async function DocumentList({ searchParams }: { searchParams: SearchParams }) {
                         <Link href={`/documents?deal=${d.dealId}`} className="text-accent underline underline-offset-2">
                           {d.dealName}
                         </Link>
+                      ) : dealNamesUnavailable ? (
+                        <span className="text-titanium">Not available</span>
                       ) : (
                         <span className="text-titanium">Lead only</span>
                       )}
