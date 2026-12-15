@@ -84,3 +84,58 @@ describe("FallbackRateLimiter", () => {
     spy.mockRestore();
   });
 });
+
+describe("release: taking back an attempt that should not count (a sign-in that succeeded)", () => {
+  it("MemoryRateLimiter: released attempts free their place", async () => {
+    const now = 10 * 60_000;
+    const rl = new MemoryRateLimiter(() => now);
+    for (let i = 0; i < 3; i++) {
+      expect((await rl.limit("k", rule)).success).toBe(true);
+      await rl.release("k", rule);
+    }
+    // Three counted-then-released attempts leave the full budget.
+    const results = [];
+    for (let i = 0; i < 4; i++) results.push((await rl.limit("k", rule)).success);
+    expect(results).toEqual([true, true, true, false]);
+  });
+
+  it("MemoryRateLimiter: releasing never goes below zero, and reaches back into the previous window", async () => {
+    let now = 10 * 60_000 + 59_999;
+    const rl = new MemoryRateLimiter(() => now);
+    await rl.release("k", rule);
+    for (let i = 0; i < 3; i++) await rl.limit("k", rule);
+    // The window rolls over between the attempt and its release.
+    now = 11 * 60_000;
+    await rl.release("k", rule);
+    expect((await rl.limit("k", rule)).success).toBe(true);
+    expect((await rl.limit("k", rule)).success).toBe(false);
+  });
+
+  it("UpstashRateLimiter: one script that decrements the current window (or else the previous one), never below zero", async () => {
+    const fetchImpl = vi.fn(async () => Response.json([{ result: 0 }]));
+    const rl = new UpstashRateLimiter("https://redis.example.com", "tok", fetchImpl as unknown as typeof fetch, () => 10 * 60_000 + 5);
+    await rl.release("auth:id:x", { limit: 5, windowMs: 60_000 });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://redis.example.com/pipeline");
+    const [command] = JSON.parse(String(init.body)) as string[][];
+    expect(command?.slice(0, 1)).toEqual(["EVAL"]);
+    expect(command?.slice(2)).toEqual(["2", "corin:rl:auth:id:x:60000:10", "corin:rl:auth:id:x:60000:9"]);
+    expect(command?.[1]).toMatch(/DECR/);
+    expect(command?.[1]).toMatch(/> 0/);
+  });
+
+  it("FallbackRateLimiter: releases on the shared store, or locally when it is down", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const released: string[] = [];
+    const primary: RateLimiter = { limit: async () => ({ success: true, limit: 3, remaining: 2, reset: 0 }), release: async (k) => void released.push(k) };
+    await new FallbackRateLimiter(primary, new MemoryRateLimiter(() => 0)).release("k", rule);
+    expect(released).toEqual(["k"]);
+    const local = new MemoryRateLimiter(() => 0);
+    const broken: RateLimiter = { limit: async () => Promise.reject(new Error("down")), release: async () => Promise.reject(new Error("down")) };
+    const rl = new FallbackRateLimiter(broken, local);
+    for (let i = 0; i < 3; i++) await rl.limit("k", rule);
+    await rl.release("k", rule);
+    expect((await rl.limit("k", rule)).success).toBe(true);
+    spy.mockRestore();
+  });
+});
