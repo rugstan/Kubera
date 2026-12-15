@@ -22,7 +22,7 @@ import { gatedCrmSink } from "@/lib/disclosures/deal-record";
 import { DisclosureBlockedError } from "@/lib/disclosures/service";
 import { InvalidTransitionError } from "@/lib/disclosures/state";
 import { mldsTemplateId } from "@/lib/esign";
-import { parseLender } from "@/lib/deals/lenders";
+import { parseLender, parseLenderProfileEdit } from "@/lib/deals/lenders";
 import { LenderDirectoryError, optEmail, parseLenderContact } from "@/lib/deals/lender-contacts";
 import {
   LENDER_CONTACT_OPS,
@@ -39,6 +39,9 @@ import {
   type RevealFailure,
 } from "@/lib/deals/lender-directory";
 import { boxNotesFor } from "@/lib/deals/lender-boxes";
+import { lenderNameClash, lenderNameKey } from "@/lib/deals/lender-hub";
+import { lenderRuntime } from "@/lib/agents/lenders/runtime";
+import { saveCreditBox } from "@/lib/agents/lenders/service";
 import { parseLenderListQuery, serializeLenderListQuery } from "@/lib/deals/lender-list";
 import { deriveLenderLoanTypes } from "@/lib/deals/loan-types";
 import { requestFingerprint } from "@/lib/auth/dal";
@@ -48,7 +51,7 @@ import { re853Data, thresholdMonitor, thresholdSnapshot } from "@/lib/deals/dre"
 import { brokerIdentity, currentStaff, dealDeskRuntime, deskDeps, form159TemplateId, corinAgent, renderPdf, type DealDeskRuntime } from "@/lib/deals/runtime";
 import { claimShareLink, forgetShareLink, rememberShareLink } from "./share-once";
 import { StaffAccessError, can, requirePermission, type Permission, type StaffSession } from "@/lib/deals/session";
-import { dealPrograms, type DealProgram, type FeeStatus, type NewFeeEntry } from "@/lib/deals/types";
+import { dealPrograms, type DealProgram, type FeeStatus, type NewFeeEntry, type NewLender } from "@/lib/deals/types";
 import { lenderCategories, type LenderCategory, type LenderChargesInput, type ModificationFacts } from "@/lib/compliance/schemas";
 import { BrokerOfRecordError, approveLoanBrokerOfRecord, recordLoanBrokerOfRecord, type LoanFileInput } from "@/lib/deals/broker-of-record";
 
@@ -615,10 +618,10 @@ export async function releaseMldsAction(f: FormData): Promise<never> {
   });
 }
 
-// Lender panel -------------------------------------------------------------------------------------
+// Lenders ------------------------------------------------------------------------------------------
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const lenderPath = (id: string) => (UUID.test(id) ? `/deals/lenders/${id}` : "/deals/lenders");
+const lenderPath = (id: string) => (UUID.test(id) ? `/lenders/${id}` : "/lenders");
 const uuidField = (f: FormData, k: string) => {
   const v = str(f, k);
   if (!UUID.test(v)) throw new DealError("Not found");
@@ -651,7 +654,7 @@ const contactFields = (f: FormData) => ({
 // below is a fixed string: no contact detail, account number or label ever goes
 // into a URL or back to the browser.
 
-/** Visible labels of the lender detail forms (app/(staff)/deals/lenders/[id]/page.tsx), by schema key. */
+/** Visible labels of the lender detail forms (app/(staff)/lenders/[id]/page.tsx), by schema key. */
 const LENDER_FIELD_LABELS: Readonly<Record<string, string>> = {
   mainPhone: "Main phone",
   mainPhoneExt: "Ext.",
@@ -685,7 +688,7 @@ const LENDER_FIELD_LABELS: Readonly<Record<string, string>> = {
   loanTypes: "Loan types",
 };
 
-/** The panel's Add a lender form (app/(staff)/deals/lenders/page.tsx). */
+/** The Add a lender form (app/(staff)/lenders/new/page.tsx) and the lending-profile edit, which share LenderProfileFields. */
 const NEW_LENDER_LABELS: Readonly<Record<string, string>> = {
   name: "Name",
   category: "Lender category",
@@ -714,7 +717,7 @@ export type DirectoryFormState = { error?: string; notice?: string; at?: number 
  * revalidates the page; an error does not, so the form keeps the record
  * versions it was rendered with and a concurrent change is still refused.
  */
-async function runDirectoryForm(path: string, fn: (ctx: Ctx) => Promise<string>): Promise<DirectoryFormState> {
+async function runDirectoryForm(path: string, fn: (ctx: Ctx) => Promise<string>, labels: Readonly<Record<string, string>> = LENDER_FIELD_LABELS): Promise<DirectoryFormState> {
   try {
     const staff = requirePermission(await currentStaff(), "write");
     const rt = dealDeskRuntime();
@@ -723,35 +726,78 @@ async function runDirectoryForm(path: string, fn: (ctx: Ctx) => Promise<string>)
     revalidatePath(path);
     return { notice, at: Date.now() };
   } catch (err) {
-    return { error: messageOf(err, LENDER_FIELD_LABELS), at: Date.now() };
+    return { error: messageOf(err, labels), at: Date.now() };
   }
+}
+
+/** A dollar field of the lending-profile form, in cents; a refusal names the field by its label. */
+function dollarField(f: FormData, k: string, label: string): number | null {
+  try {
+    return cents(f, k);
+  } catch (err) {
+    if (err instanceof MoneyError) throw new DealError(`${label}: enter a dollar amount, for example 2,500,000`);
+    throw err;
+  }
+}
+
+/** The lending-profile fields (LenderProfileFields), shared by Add a lender and the profile edit; parseLender validates them. */
+function lenderProfileInput(f: FormData) {
+  return {
+    name: str(f, "name"),
+    category: str(f, "category"),
+    categoryEvidenceRef: opt(f, "categoryEvidenceRef"),
+    programs: ids(f, "programs"),
+    minLoanCents: dollarField(f, "minLoan", "Minimum loan"),
+    maxLoanCents: dollarField(f, "maxLoan", "Maximum loan"),
+    states: str(f, "states") ? str(f, "states").split(/[\s,]+/).filter(Boolean) : [],
+    assetTypes: str(f, "assetTypes") ? str(f, "assetTypes").split(",").map((s) => s.trim()).filter(Boolean) : [],
+    appetiteNotes: opt(f, "appetiteNotes"),
+    brokerFriendly: bool(f, "brokerFriendly"),
+    feeSplitKind: str(f, "feeSplitKind") || "none",
+    feeSplitValue: num(f, "feeSplitValue") ?? 0,
+    feeAgreementRef: opt(f, "feeAgreementRef"),
+  };
+}
+
+/** Refuses a name another lender already has (trimmed, case-insensitive), naming that lender. */
+async function assertLenderNameFree(rt: DealDeskRuntime, name: string, selfId: string | null = null): Promise<void> {
+  const clash = lenderNameClash(name, await rt.store.listLenderOptions(), selfId);
+  if (clash) throw new DealError(`Name: another lender is already called “${clash.name}”. Use a different name, or edit that lender instead.`);
+}
+
+/**
+ * fromBox: the unlinked /partners registration box a new lender is created from
+ * (/lenders/new?fromBox=<id>), or null. Refused when it is not a registration
+ * box or is already linked to a lender.
+ */
+async function registrationBox(f: FormData) {
+  const boxId = str(f, "fromBox");
+  if (!boxId) return null;
+  const lenders = lenderRuntime();
+  if (!lenders) throw new DealError("Lender matching storage is not configured");
+  const box = UUID.test(boxId) ? await lenders.store.getBox(boxId) : null;
+  if (!box || box.source !== "partner_registration" || !box.partnerId) throw new DealError("Registration box not found");
+  if (box.lenderId) throw new DealError("That registration's credit box is already linked to a lender");
+  return { box, boxes: lenders.store };
 }
 
 export async function saveLenderAction(f: FormData): Promise<never> {
   let created: string | null = null;
   let contactError: string | null = null;
   let suggested = false;
+  let fromRegistration = false;
   try {
     const staff = requirePermission(await currentStaff(), "write");
     const rt = dealDeskRuntime();
     if (!rt) throw new DealError("Deal desk storage is not configured");
     const contactName = opt(f, "contactName");
     const contactEmail = opt(f, "contactEmail");
+    const from = await registrationBox(f);
     const input = parseLender({
-      name: str(f, "name"),
-      category: str(f, "category"),
-      categoryEvidenceRef: opt(f, "categoryEvidenceRef"),
-      programs: ids(f, "programs"),
+      ...lenderProfileInput(f),
+      // A lender created from a registration remembers it, so a re-import keeps the box linked.
+      partnerId: from?.box.partnerId ?? null,
       loanTypes: ids(f, "loanTypes"),
-      minLoanCents: cents(f, "minLoan"),
-      maxLoanCents: cents(f, "maxLoan"),
-      states: str(f, "states") ? str(f, "states").split(/[\s,]+/).filter(Boolean) : [],
-      assetTypes: str(f, "assetTypes") ? str(f, "assetTypes").split(",").map((s) => s.trim()).filter(Boolean) : [],
-      appetiteNotes: opt(f, "appetiteNotes"),
-      brokerFriendly: bool(f, "brokerFriendly"),
-      feeSplitKind: str(f, "feeSplitKind") || "none",
-      feeSplitValue: num(f, "feeSplitValue") ?? 0,
-      feeAgreementRef: opt(f, "feeAgreementRef"),
       verifiedAt: bool(f, "verifiedNow") ? rt.now().toISOString() : null,
       verifiedBy: bool(f, "verifiedNow") ? staff.actor : null,
     });
@@ -762,21 +808,93 @@ export async function saveLenderAction(f: FormData): Promise<never> {
     // primary contact; an email alone becomes the submission inbox.
     const contact = contactName ? parseLenderContact({ fullName: contactName, email: contactEmail }) : null;
     const inbox = !contactName && contactEmail ? primaryEmail.parse({ contactEmail }).contactEmail : null;
+    // Every field is valid; the last check before inserting is that no other lender has this name.
+    await assertLenderNameFree(rt, input.name);
     const lender = await rt.store.insertLender(inbox ? { ...input, submissionEmail: inbox } : input, staff.actor, rt.now());
     created = lender.id;
+    if (from) {
+      // Link the registration's box to the new lender. It stays pending review: only reviewCreditBox approves.
+      try {
+        await saveCreditBox({ boxes: from.boxes, desk: rt.store, now: rt.now }, { id: from.box.id, expectedVersion: from.box.recordVersion, lenderId: lender.id, terms: from.box }, staff.actor);
+        fromRegistration = true;
+      } catch {
+        contactError = "The lender was added, but the registration's credit box changed meanwhile and was not linked. Link it on the box's page.";
+      }
+    }
     if (contact) {
       try {
         await addLenderContact(directoryDeps(rt), lender.id, contact, { makePrimary: true }, staff.actor);
       } catch (err) {
-        contactError = messageOf(err, NEW_LENDER_LABELS);
+        contactError ??= messageOf(err, NEW_LENDER_LABELS);
       }
     }
   } catch (err) {
-    redirect(withParam("/deals/lenders", "error", messageOf(err, NEW_LENDER_LABELS)));
+    const fromBox = str(f, "fromBox");
+    redirect(withParam(UUID.test(fromBox) ? `/lenders/new?fromBox=${fromBox}` : "/lenders/new", "error", messageOf(err, NEW_LENDER_LABELS)));
   }
-  revalidatePath("/deals/lenders");
-  const notice = suggested ? "Lender added. Loan types were filled in from its programs and notes; check them below." : "Lender added. Add contact info, contacts and account numbers below.";
+  revalidatePath("/lenders");
+  revalidatePath("/lenders/review");
+  const notice = fromRegistration
+    ? "Lender added from the /partners registration. Its credit box is linked below and waits for broker review."
+    : suggested
+    ? "Lender added. Loan types were filled in from its programs and notes; check them below. Next: add its credit box."
+    : "Lender added. Next: add its credit box, then contact info, contacts and account numbers below.";
   redirect(contactError ? withParam(lenderPath(created!), "error", contactError) : withParam(lenderPath(created!), "notice", notice));
+}
+
+const STALE_PROFILE = "Someone else changed this lender. Reload and try again.";
+
+/**
+ * Saves a lender's lending profile (name, category and evidence, programs,
+ * size, states, asset types, notes, broker-friendly, fee split) from the
+ * lender page, validated like a new lender except that the program list may
+ * be empty (lenderProfileEditSchema: some directory lenders have none). The form
+ * sends the updatedAt it was rendered with; the save is refused if the row has
+ * changed since (lender_panel has no version column for these fields), and the
+ * store writes only while updated_at is still that value. Loan types, contact
+ * info and active have their own forms and are not touched here.
+ */
+export async function saveLenderProfileAction(_prev: DirectoryFormState, f: FormData): Promise<DirectoryFormState> {
+  const id = str(f, "lenderId");
+  return runDirectoryForm(
+    lenderPath(id),
+    async ({ staff, rt }) => {
+      uuidField(f, "lenderId");
+      const expected = str(f, "updatedAt");
+      const current = await rt.store.getLender(id);
+      if (!current) throw new DealError("Lender not found");
+      if (!expected || current.updatedAt !== expected) throw new DealError(STALE_PROFILE);
+      const verifiedNow = bool(f, "verifiedNow");
+      const now = rt.now();
+      const p = parseLenderProfileEdit({ ...lenderProfileInput(f), loanTypes: current.loanTypes, verifiedAt: verifiedNow ? now.toISOString() : null, verifiedBy: verifiedNow ? staff.actor : null });
+      // A rename may not take another lender's name; keeping (or re-casing) its own is fine.
+      if (lenderNameKey(p.name) !== lenderNameKey(current.name)) await assertLenderNameFree(rt, p.name, id);
+      const patch: Partial<NewLender> = {
+        name: p.name,
+        category: p.category,
+        categoryEvidenceRef: p.categoryEvidenceRef,
+        programs: p.programs,
+        minLoanCents: p.minLoanCents,
+        maxLoanCents: p.maxLoanCents,
+        states: p.states,
+        assetTypes: p.assetTypes,
+        appetiteNotes: p.appetiteNotes,
+        brokerFriendly: p.brokerFriendly,
+        feeSplitKind: p.feeSplitKind,
+        feeSplitValue: p.feeSplitValue,
+        feeAgreementRef: p.feeAgreementRef,
+        ...(verifiedNow ? { verifiedAt: p.verifiedAt, verifiedBy: p.verifiedBy } : {}),
+      };
+      try {
+        await rt.store.updateLender(id, patch, staff.actor, now, { expectedUpdatedAt: expected });
+      } catch (err) {
+        if (err instanceof ConcurrentUpdateError) throw new DealError(STALE_PROFILE);
+        throw err;
+      }
+      return verifiedNow ? "Lending profile saved and marked verified today." : "Lending profile saved.";
+    },
+    NEW_LENDER_LABELS,
+  );
 }
 
 export async function lenderAction(f: FormData): Promise<never> {
@@ -786,7 +904,7 @@ export async function lenderAction(f: FormData): Promise<never> {
   const back =
     str(f, "back") === "detail" && UUID.test(str(f, "lenderId"))
       ? lenderPath(str(f, "lenderId"))
-      : `/deals/lenders${serializeLenderListQuery(parseLenderListQuery(new URLSearchParams(str(f, "listQuery").slice(0, 2000))))}`;
+      : `/lenders${serializeLenderListQuery(parseLenderListQuery(new URLSearchParams(str(f, "listQuery").slice(0, 2000))))}`;
   return run(back, "write", async ({ staff, rt }) => {
     const id = uuidField(f, "lenderId");
     const op = str(f, "op");

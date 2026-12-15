@@ -110,7 +110,7 @@ export async function reviewCreditBox(
     if (!lender) throw new CreditBoxError("Panel lender not found");
     if (!lender.active) throw new CreditBoxError(`${lender.name} is inactive on the panel`);
     const missing = box.programs.filter((p) => !lender.programs.includes(p));
-    if (missing.length) throw new CreditBoxError(`${lender.name}'s panel record does not list ${missing.join(", ")}; update the panel first`);
+    if (missing.length) throw new CreditBoxError(`${lender.name}'s lending profile does not list ${missing.join(", ")}; update the lender's lending profile first`);
   }
   return deps.boxes.updateBox(box.id, input.expectedVersion, reviewPatch(box, { ...input, lenderId, actor }, deps.now()), actor, deps.now());
 }

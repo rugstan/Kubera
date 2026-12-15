@@ -27,7 +27,7 @@ Source data for `reports/Wholesale lender directory.xlsx` and its summary, `repo
 | `overrides.json` | Decisions made while merging: rows dropped (with reason), field patches, and reconciliations between the two checkers |
 | `build_workbook.py` | Builds the workbook from everything above |
 | `gen_report.py` | Writes the markdown summary from the finished workbook |
-| `gen_seed_sql.py` | Writes a database migration that loads the workbook into the staff Lender panel and Credit boxes |
+| `gen_seed_sql.py` | Writes a database migration that loads the workbook into the staff Lenders area: lenders and their credit boxes |
 | `research3_contacts/` | Round 3 (2026-11-14): each lender's public phone, inboxes, broker page, HQ and named contacts; see its README |
 | `gen_contacts_sql.py` | Writes the migration that fills blank lender contact details from `research3_contacts/contacts.json` |
 
@@ -52,11 +52,11 @@ Two data migrations load the directory into the staff backend. On the VPS they a
 
 Both loads together give 374 firms and 417 credit boxes. Both follow the same rules:
 
-- **Lender panel** (`/deals/lenders`): one row per firm. Every row is inactive and never verified, with category `UNKNOWN` (so the usury gate still applies) and no fee split. Each row holds the programs, loan size range, property types, contact and a research summary in its appetite notes.
-- **Credit boxes** (`/lenders`): one box per lending desk. Each is `pending_review` and linked to its firm's panel row. Programs, asset classes and loan size are filled in, plus leverage, rate, recourse and lien position wherever the research stated them plainly. The full research text, including the second-check finding, is in the box notes.
+- **Lenders** (`/lenders`; it was `/deals/lenders`, which now redirects): one row per firm. Every row is inactive and never verified, with category `UNKNOWN` (so the usury gate still applies) and no fee split. Each row holds the programs, loan size range, property types, contact and a research summary in its appetite notes.
+- **Credit boxes** (on each lender's page, `/lenders/<id>#credit-boxes`, and in Box review, `/lenders/review`): one box per lending desk. Each is `pending_review` and linked to its firm's panel row. Programs, asset classes and loan size are filled in, plus leverage, rate, recourse and lien position wherever the research stated them plainly. The full research text, including the second-check finding, is in the box notes.
 - **Not loaded:** desks of lenders already in `lib/ai/lenders.ts` (16 in round 1, plus Waterfall Asset Management in round 2, which manages Ready Capital). Any firm already on the panel under the same name keeps its row; the new boxes attach to it.
 
-To bring a lender live, open the account, then verify its appetite on the box review page and approve the box. Set the panel row's category (with its charter or licence evidence) and fee split, mark it verified and reactivate it. Approved boxes on active lenders are what the matcher ranks. `lib/agents/lenders/directory-seed.test.ts` checks the load against PGlite.
+To bring a lender live, open the account, then open the lender's page: its go-live checklist lists what is missing. Set its category (with its charter or licence evidence) and fee split in its lending profile, mark it verified and reactivate it, then open its credit box with Review, verify the appetite and approve the box. Approved boxes on active lenders are what the matcher ranks. `lib/agents/lenders/directory-seed.test.ts` checks the load against PGlite.
 
 For a later round, put its files in a new `research3/` folder (the build tags rows by folder; extend `ROUND_LABEL` in `build_workbook.py`). Then rebuild and run `gen_seed_sql.py` into a new migration with a later timestamp, passing every earlier seed file with `--after` and the new round with `--only-added`. Never edit an applied migration.
 

@@ -14,6 +14,10 @@
 // The every-minute jobs on Vercel Pro (notify sweep, document scan) run every
 // 5 minutes here to stay inside Inngest's free tier. Both are backstops: the
 // in-request triggers and the approval executor do the immediate work.
+//
+// On a host whose system cron already runs these jobs (the VPS,
+// ops/vps/cron.d-corin), set CRON_RELAY=off so each job has one scheduler.
+// Unset (the default) keeps the relay on.
 
 import { NonRetriableError } from "inngest";
 import { inngest } from "./client";
@@ -36,6 +40,11 @@ export const CRON_RELAY_JOBS: readonly CronRelayJob[] = [
   { id: "cron-outreach-sweep", path: "/api/outreach/sweep", cron: "2-59/5 * * * *", load: () => import("@/app/api/outreach/sweep/route") },
   { id: "cron-mlds-clock", path: "/api/cron/mlds-clock", cron: "53 * * * *", load: () => import("@/app/api/cron/mlds-clock/route") },
 ];
+
+/** False when CRON_RELAY is "off": another scheduler (system cron on the VPS) runs these jobs. */
+export function cronRelayEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.CRON_RELAY?.trim().toLowerCase() !== "off";
+}
 
 /** Calls a job's route handler the way Vercel Cron would. Throws on a non-2xx answer so Inngest records the failure. */
 export async function runCronJob(job: Pick<CronRelayJob, "path" | "load">, env: Record<string, string | undefined> = process.env): Promise<{ path: string; status: number }> {

@@ -7,9 +7,11 @@ export const metadata: Metadata = {
 };
 
 const NAV = [
-  { href: "/lenders", label: "Credit boxes" },
-  { href: "/lenders/boxes/new", label: "Add a credit box" },
-  { href: "/deals/lenders", label: "Lender panel" },
+  { href: "/lenders", label: "Lenders" },
+  { href: "/lenders/assistant", label: "Lender assistant" },
+  { href: "/lenders/review", label: "Box review" },
+  { href: "/lenders/match", label: "Match a deal" },
+  { href: "/lenders/new", label: "Add a lender" },
 ];
 
 // Renders inside the (staff) layout, which owns <main> and the authenticated shell.
@@ -19,7 +21,7 @@ export default function LendersLayout({ children }: { children: React.ReactNode 
       <header className="glass rounded-2xl border border-black/5">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
           <Link className="font-semibold tracking-tight text-ink" href="/lenders">
-            Lender matching
+            Corin lenders
           </Link>
           <nav aria-label="Lenders">
             <ul className="flex flex-wrap gap-4 text-sm">

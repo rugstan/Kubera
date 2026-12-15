@@ -27,8 +27,11 @@ export default function StaffLayout({ children }: { children: React.ReactNode })
     <div data-staff-shell className="min-h-dvh bg-canvas">
       <HeaderScrollOffset headerId="staff-header" />
       <header id="staff-header" className="glass sticky top-0 z-40 border-b border-hairline">
+        {/* Secondary text in this translucent header is graphite, never titanium
+            (app/globals.css): content scrolling under the glass darkens it, and
+            titanium then drops below 4.5:1. */}
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 sm:px-6">
-          <Link href="/pipeline" className="flex items-center gap-2 rounded-md text-[15px] tracking-tight text-titanium">
+          <Link href="/pipeline" className="flex items-center gap-2 rounded-md text-[15px] tracking-tight text-graphite">
             <Logo className="h-7" />
             <span>Staff</span>
           </Link>
@@ -48,7 +51,7 @@ export default function StaffLayout({ children }: { children: React.ReactNode })
             </ul>
           </nav>
           <div className="ml-auto">
-            <Suspense fallback={<span className="text-[13px] text-titanium">Loading…</span>}>
+            <Suspense fallback={<span className="text-[13px] text-graphite">Loading…</span>}>
               <AccountMenu />
             </Suspense>
           </div>
@@ -77,7 +80,7 @@ async function AccountMenu() {
     <div className="flex items-center gap-3">
       <span className="hidden text-right text-[13px] leading-tight sm:block">
         <span className="block font-medium text-ink">{displayName(principal.profile)}</span>
-        <span className="block capitalize text-titanium">{principal.staffRoles.join(", ")}</span>
+        <span className="block capitalize text-graphite">{principal.staffRoles.join(", ")}</span>
       </span>
       <form action={signOutAction}>
         <button type="submit" className="inline-flex min-h-11 items-center rounded-full border border-black/10 bg-white px-4 text-[14px] font-medium text-ink hover:bg-black/5">

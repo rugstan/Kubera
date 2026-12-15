@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useCallback, useEffect, useRef, useState } from "react";
-import { revealLenderAccountAction, type RevealAccountState } from "../../actions";
+import { revealLenderAccountAction, type RevealAccountState } from "@/app/(staff)/deals/actions";
 
 // Shows one lender account number on request (admins and the designated
 // officer). The server action audits the reveal before decrypting and returns

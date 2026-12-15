@@ -285,7 +285,7 @@ test("a construction report order waits for broker approval and the CSLB check r
 test("a broker adds a credit box, approves it, and the deal matches it", async ({ page }) => {
   await signIn(page, "/lenders/boxes/new");
   await page.getByLabel("Label").fill("SBA 504 hotels, California (demo)");
-  await page.getByLabel("Panel lender").selectOption({ label: "Example Community Bank (demo)" });
+  await page.getByRole("combobox", { name: /^Lender\b/ }).selectOption({ label: "Example Community Bank (demo)" });
   await page.getByRole("group", { name: "Programs" }).getByLabel("SBA 504").check();
   await page.getByRole("textbox", { name: /^States/ }).fill("CA");
   await page.getByLabel("Minimum loan (USD)").fill("1,000,000");
@@ -309,14 +309,14 @@ test("a broker adds a credit box, approves it, and the deal matches it", async (
   await expect(ranked.getByRole("form", { name: "Request approval to submit" }).getByRole("button", { name: "Request broker approval" })).toBeVisible();
   await expectAccessibleAndReflows(page, "lender match");
 
-  await page.goto(`${base}/lenders`);
+  await page.goto(`${base}/lenders/review`);
   await expect(page.getByRole("link", { name: "SBA 504 hotels, California (demo)" })).toBeVisible();
-  await expectAccessibleAndReflows(page, "credit boxes");
+  await expectAccessibleAndReflows(page, "box review");
 
-  // The Lender panel's loan-type filter, on each box's linked lender.
-  await page.goto(`${base}/lenders?type=sba`);
+  // The lender list's loan-type filter, on each box's linked lender.
+  await page.goto(`${base}/lenders/review?type=sba`);
   await expect(page.getByRole("link", { name: "SBA 504 hotels, California (demo)" })).toBeVisible();
-  await page.goto(`${base}/lenders?type=dscr`);
+  await page.goto(`${base}/lenders/review?type=dscr`);
   await expect(page.getByRole("link", { name: "SBA 504 hotels, California (demo)" })).toHaveCount(0);
   await expect(page.getByText("No credit boxes match these filters.")).toBeVisible();
 });
@@ -324,7 +324,7 @@ test("a broker adds a credit box, approves it, and the deal matches it", async (
 const BANK_LENDER = "20000000-0000-4000-8000-000000000001";
 
 test("a broker completes a lender's contact info, contacts and account numbers, which stay masked", async ({ page }) => {
-  await signIn(page, "/deals/lenders");
+  await signIn(page, "/lenders");
   await page.getByRole("link", { name: "Example Community Bank (demo)", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Example Community Bank (demo)", level: 1 })).toBeVisible();
 
@@ -389,23 +389,23 @@ test("a broker completes a lender's contact info, contacts and account numbers, 
   expect(html).not.toMatch(/pii1\.\d/);
   await expectAccessibleAndReflows(page, "lender detail");
 
-  await page.goto(`${base}/deals/lenders`);
-  const row = section(page, "Panel").getByRole("row").filter({ has: page.getByRole("link", { name: "Example Community Bank (demo)", exact: true }) });
+  await page.goto(`${base}/lenders`);
+  const row = section(page, "Lender list").getByRole("row").filter({ has: page.getByRole("link", { name: "Example Community Bank (demo)", exact: true }) });
   await expect(row).toContainText("Riley Chen (demo)");
   // The list shows the email and the phone as links, and our account numbers masked, with a way to manage them.
   await expect(row.getByRole("link", { name: "riley@bank.example" })).toHaveAttribute("href", "mailto:riley@bank.example");
   await expect(row.getByRole("link", { name: "(310) 555-0142" })).toHaveAttribute("href", "tel:+13105550142");
   await expect(row).toContainText("Account: •••• 7766");
-  await expect(row.getByRole("link", { name: "Manage account numbers for Example Community Bank (demo)" })).toHaveAttribute("href", `/deals/lenders/${BANK_LENDER}#accounts`);
+  await expect(row.getByRole("link", { name: "Manage account numbers for Example Community Bank (demo)" })).toHaveAttribute("href", `/lenders/${BANK_LENDER}#accounts`);
   const listHtml = await (await page.request.get(page.url())).text();
   expect(listHtml).not.toContain("0099887766");
   expect(listHtml).not.toContain("DEMO-BRK-48210937");
-  const other = section(page, "Panel").getByRole("row").filter({ has: page.getByRole("link", { name: "Sample DSCR Lender (demo)", exact: true }) });
+  const other = section(page, "Lender list").getByRole("row").filter({ has: page.getByRole("link", { name: "Sample DSCR Lender (demo)", exact: true }) });
   await expect(other.getByRole("link", { name: "Add account # for Sample DSCR Lender (demo)" })).toBeVisible();
 });
 
 test("an administrator reveals an account number, and it is masked again", async ({ page }) => {
-  await signIn(page, `/deals/lenders/${BANK_LENDER}`, "admin@corin.test");
+  await signIn(page, `/lenders/${BANK_LENDER}`, "admin@corin.test");
   const accounts = section(page, "Account numbers");
   // The live region is there, empty, before the reveal, so filling it is announced.
   const live = accounts.locator("output[aria-live=polite]").first();
@@ -438,7 +438,7 @@ test("an administrator reveals an account number, and it is masked again", async
 test("a revealed account number masks itself after 30 seconds, and focus on Hide returns to Reveal", async ({ page }) => {
   // A controllable page clock: time still flows, and runFor() fires the re-mask timer without waiting 30 real seconds.
   await page.clock.install();
-  await signIn(page, `/deals/lenders/${BANK_LENDER}`, "admin@corin.test");
+  await signIn(page, `/lenders/${BANK_LENDER}`, "admin@corin.test");
   const accounts = section(page, "Account numbers");
   const live = accounts.locator("output[aria-live=polite]").first();
   await accounts.getByRole("button", { name: "Reveal Broker ID" }).focus();
@@ -458,15 +458,16 @@ test("a revealed account number masks itself after 30 seconds, and focus on Hide
 });
 
 test("a broker filters the lender panel by loan type, and the filtered view is a shareable URL", async ({ page }) => {
-  await signIn(page, "/deals/lenders");
-  // The way to add a lender is at the top of the page, not only under the long table.
+  await signIn(page, "/lenders");
+  // The way to add a lender is at the top of the list (and in the Lenders sub-nav), and opens its own page.
   const addLender = page.getByRole("link", { name: "Add a lender", exact: true });
-  await expect(addLender).toBeVisible();
-  await addLender.click();
-  await expect(page).toHaveURL(/#add-lender$/);
-  await expect(section(page, "Add a lender").getByRole("textbox", { name: /^Name/ })).toBeInViewport();
-  await page.goto(`${base}/deals/lenders`);
-  const panel = section(page, "Panel");
+  await expect(page.getByRole("navigation", { name: "Lenders" }).getByRole("link", { name: "Add a lender" })).toHaveAttribute("href", "/lenders/new");
+  await expect(addLender).toHaveCount(2);
+  await addLender.last().click();
+  await expect(page).toHaveURL(`${base}/lenders/new`);
+  await expect(page.getByRole("form", { name: "Add a lender" }).getByRole("textbox", { name: /^Name/ })).toBeInViewport();
+  await page.goto(`${base}/lenders`);
+  const panel = section(page, "Lender list");
   const chips = panel.getByRole("group", { name: "Loan type" });
   const row = (name: string) => panel.getByRole("row").filter({ has: page.getByRole("link", { name, exact: true }) });
   const apply = () => panel.getByRole("button", { name: "Show lenders" }).click();
@@ -501,33 +502,33 @@ test("a broker filters the lender panel by loan type, and the filtered view is a
   await expect(chips.getByRole("checkbox", { name: /^Bridge/ })).not.toBeChecked();
 
   // Active only, search, sort
-  await page.goto(`${base}/deals/lenders`);
+  await page.goto(`${base}/lenders`);
   await panel.getByLabel("Active lenders only").check();
   await apply();
   await expect(row("Sample DSCR Lender (demo)")).toHaveCount(0);
-  await page.goto(`${base}/deals/lenders?q=fund`);
+  await page.goto(`${base}/lenders?q=fund`);
   await expect(row("Sample Private Fund (demo)")).toHaveCount(1);
   await expect(row("Example Community Bank (demo)")).toHaveCount(0);
-  await page.goto(`${base}/deals/lenders?sort=added`);
+  await page.goto(`${base}/lenders?sort=added`);
   await expect(panel.getByRole("row").nth(1)).toContainText("Sample DSCR Lender (demo)");
 
   // A row action keeps the filtered view
-  await page.goto(`${base}/deals/lenders?type=construction`);
+  await page.goto(`${base}/lenders?type=construction`);
   await row("Example Community Bank (demo)").getByRole("button", { name: "Verified today" }).click();
   await expect(notice(page, "Verification date updated.")).toBeVisible();
   await expect(page).toHaveURL(/[?&]type=construction/);
 
   // The URL is the whole state: a filtered link opened fresh shows those rows and ticks, and the form is a GET.
-  await page.goto(`${base}/deals/lenders?type=dscr`);
+  await page.goto(`${base}/lenders?type=dscr`);
   await expect(row("Sample DSCR Lender (demo)")).toHaveCount(1);
   await expect(row("Sample Private Fund (demo)")).toHaveCount(0);
   await expect(chips.getByRole("checkbox", { name: /^DSCR \(investor rental\)/ })).toBeChecked();
   const form = panel.getByRole("search", { name: "Find lenders" });
-  await expect(form).toHaveAttribute("action", "/deals/lenders");
+  await expect(form).toHaveAttribute("action", "/lenders");
   expect(await form.getAttribute("method")).not.toBe("post");
 
   // Keyboard: applying filters, or removing one, moves focus to the results summary instead of <body>.
-  await page.goto(`${base}/deals/lenders`);
+  await page.goto(`${base}/lenders`);
   await chips.getByRole("checkbox", { name: /^Bridge/ }).check();
   await panel.getByRole("button", { name: "Show lenders" }).focus();
   await page.keyboard.press("Enter");
@@ -535,19 +536,19 @@ test("a broker filters the lender panel by loan type, and the filtered view is a
   await expect(page.locator("#lender-results")).toBeFocused();
   await panel.getByRole("link", { name: "Remove filter: Bridge" }).focus();
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(`${base}/deals/lenders`);
+  await expect(page).toHaveURL(`${base}/lenders`);
   await expect(page.locator("#lender-results")).toBeFocused();
 
   // Loan amounts: the CRE shorthand applies, and one that cannot be read is said so and kept.
-  await page.goto(`${base}/deals/lenders?amount=2.5MM`);
+  await page.goto(`${base}/lenders?amount=2.5MM`);
   await expect(panel.getByRole("link", { name: "Remove filter: Fits a $2,500,000.00 loan" })).toBeVisible();
-  await page.goto(`${base}/deals/lenders?amount=about%202%20million`);
+  await page.goto(`${base}/lenders?amount=about%202%20million`);
   await expect(notice(page, "Couldn’t read the loan amount “about 2 million”, so every loan size is shown.")).toBeVisible();
   await expect(panel.getByLabel("Loan amount (USD)")).toHaveValue("about 2 million");
 
   // At 390px the chips wrap several to a row, a skip link reaches the results, and badges do not break mid-word.
   await page.setViewportSize({ width: 390, height: 900 });
-  await page.goto(`${base}/deals/lenders`);
+  await page.goto(`${base}/lenders`);
   const chipRows = await chips.locator("label").evaluateAll((labels) => new Set(labels.map((l) => Math.round(l.getBoundingClientRect().top))).size);
   expect(chipRows).toBeLessThanOrEqual(9);
   const badge = row("Sample DSCR Lender (demo)").getByText("No email on file");
@@ -556,12 +557,12 @@ test("a broker filters the lender panel by loan type, and the filtered view is a
   await expect(page.locator("#lender-results")).toBeFocused();
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  await page.goto(`${base}/deals/lenders?type=bridge&type=dscr`);
+  await page.goto(`${base}/lenders?type=bridge&type=dscr`);
   await expectAccessibleAndReflows(page, "lender panel filters");
 });
 
 test("a broker edits a lender's loan types on its page", async ({ page }) => {
-  await signIn(page, "/deals/lenders/20000000-0000-4000-8000-000000000002");
+  await signIn(page, "/lenders/20000000-0000-4000-8000-000000000002");
   const types = section(page, "Loan types");
   await types.getByText("Edit loan types").click();
   await types.getByRole("checkbox", { name: "Mezzanine / pref equity" }).check();
@@ -573,6 +574,116 @@ test("a broker edits a lender's loan types on its page", async ({ page }) => {
   await expect(notice(page, "Loan types set from the suggestions.")).toBeVisible();
   await expect(types.getByRole("list", { name: "Loan types" })).not.toContainText("Mezz / pref");
   await expectAccessibleAndReflows(page, "lender loan types");
+});
+
+test("a broker adds a lender, adds its credit box from its page, approves the box on the box page, and only then does the deal match it", async ({ page }) => {
+  const NAME = "Harbor Hotel Lending (demo)";
+  const submitTo = (p: Page) => section(p, "Ranked lenders").getByRole("checkbox", { name: `Submit to ${NAME}` });
+  await signIn(page, "/lenders/new");
+  const add = page.getByRole("form", { name: "Add a lender" });
+  await add.getByRole("textbox", { name: /^Name/ }).fill(NAME);
+  await add.getByRole("combobox", { name: "Lender category" }).selectOption({ label: "state bank" });
+  await add.getByRole("textbox", { name: /^Category evidence/ }).fill("DFPI charter 0001 (demo)");
+  await add.getByRole("group", { name: "Programs" }).getByRole("checkbox", { name: "SBA 504" }).check();
+  await add.getByRole("textbox", { name: "Minimum loan (USD)" }).fill("1,000,000");
+  await add.getByRole("textbox", { name: "Maximum loan (USD)" }).fill("20,000,000");
+  await add.getByRole("textbox", { name: /^States/ }).fill("CA");
+  await add.getByRole("textbox", { name: /^Primary contact email/ }).fill("deals@harborhotel.example");
+  await expectAccessibleAndReflows(page, "add a lender");
+  await add.getByRole("button", { name: "Add lender" }).click();
+  await expect(page.getByRole("heading", { name: NAME, level: 1 })).toBeVisible();
+  await expect(notice(page, /Next: add its credit box/)).toBeVisible();
+  const lenderUrl = new URL(page.url());
+  const lenderPath = lenderUrl.pathname;
+  const goLive = section(page, "Go-live checklist");
+  await expect(goLive).toContainText("1 of 5 still to do");
+  await expect(goLive.getByRole("listitem").filter({ hasText: "At least one approved credit box" })).toContainText("No credit box yet.");
+  await expect(section(page, "Credit boxes")).toContainText("Next: add its credit box");
+
+  // The new lender is not matched before it has an approved box.
+  await page.goto(`${base}/lenders/deals/${DEALS.hotel}`);
+  await expect(section(page, "Ranked lenders")).toBeVisible();
+  await expect(submitTo(page)).toHaveCount(0);
+
+  // Add its credit box from its page: the lender is chosen and the profile's programs, states and size are filled in.
+  await page.goto(`${base}${lenderPath}`);
+  await section(page, "Credit boxes").getByRole("link", { name: "Add a credit box" }).click();
+  await expect(page).toHaveURL((u) => u.pathname === "/lenders/boxes/new" && u.searchParams.get("lender") === lenderPath.split("/").pop());
+  await expect(page.getByRole("heading", { name: "New credit box", level: 1 })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: /^Lender\b/ })).toHaveValue(lenderPath.split("/").pop()!);
+  await expect(page.getByRole("group", { name: "Programs" }).getByRole("checkbox", { name: "SBA 504" })).toBeChecked();
+  await expect(page.getByRole("textbox", { name: /^States/ })).toHaveValue("CA");
+  await expect(page.getByRole("textbox", { name: "Maximum loan (USD)" })).toHaveValue("20000000");
+  await page.getByRole("textbox", { name: "Label" }).fill("Harbor hotels, California (demo)");
+  await page.getByRole("spinbutton", { name: "Max LTV (%)" }).fill("75");
+  await page.getByRole("button", { name: "Create credit box" }).click();
+
+  // Back on the lender page, in its Credit boxes section: saved, waiting for review.
+  await expect(page).toHaveURL((u) => u.pathname === lenderPath && u.hash === "#credit-boxes");
+  const boxesSection = section(page, "Credit boxes");
+  await expect(boxesSection.getByRole("status")).toHaveText("Saved. The box is waiting for broker review before matching uses it.");
+  const row = boxesSection.getByRole("row").filter({ hasText: "Harbor hotels, California (demo)" });
+  await expect(row.getByText("pending review", { exact: true })).toBeVisible();
+  // No approval on the lender page: the row opens the box.
+  await expect(boxesSection.getByRole("button", { name: /Approve|Verified today/ })).toHaveCount(0);
+  await expectAccessibleAndReflows(page, "lender page with credit boxes");
+
+  await page.goto(`${base}/lenders/deals/${DEALS.hotel}`);
+  await expect(section(page, "Ranked lenders")).toBeVisible();
+  await expect(submitTo(page)).toHaveCount(0);
+
+  await page.goto(`${base}${lenderPath}#credit-boxes`);
+  await section(page, "Credit boxes").getByRole("row").filter({ hasText: "Harbor hotels, California (demo)" }).getByRole("link", { name: "Review Harbor hotels, California (demo)" }).click();
+  await expect(page.getByRole("heading", { name: "Harbor hotels, California (demo)", level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(notice(page, "Harbor hotels, California (demo): approved.")).toBeVisible();
+  await page.getByRole("link", { name: `← ${NAME}` }).click();
+  await expect(page.getByRole("heading", { name: NAME, level: 1 })).toBeVisible();
+  await expect(section(page, "Credit boxes").getByRole("row").filter({ hasText: "Harbor hotels, California (demo)" }).getByText("approved", { exact: true })).toBeVisible();
+  await expect(section(page, "Go-live checklist")).toContainText("Ready: Corin can send this lender deals");
+
+  await page.goto(`${base}/lenders/deals/${DEALS.hotel}`);
+  await expect(submitTo(page)).toBeVisible();
+
+  // The list counts its box.
+  await page.goto(`${base}/lenders?q=harbor`);
+  await expect(section(page, "Lender list").getByRole("link", { name: `1 approved for ${NAME}` })).toHaveAttribute("href", `${lenderPath}#credit-boxes`);
+});
+
+test("a broker edits a lender's lending profile, and the list shows the new size", async ({ page }) => {
+  const FUND = "20000000-0000-4000-8000-000000000002";
+  await signIn(page, `/lenders/${FUND}`);
+  const profile = section(page, "Lending profile");
+  await profile.getByText("Edit lending profile").click();
+  const edit = profile.getByRole("form", { name: "Edit lending profile" });
+  // A refusal names the field, takes focus and keeps what was typed.
+  await edit.getByRole("textbox", { name: "Maximum loan (USD)" }).fill("30,000,000");
+  await edit.getByRole("textbox", { name: "Minimum loan (USD)" }).fill("40,000,000");
+  await edit.getByRole("button", { name: "Save lending profile" }).click();
+  const refused = edit.getByRole("alert").filter({ hasText: "Maximum loan: Maximum loan is below the minimum" });
+  await expect(refused).toBeVisible();
+  await expect(refused).toBeFocused();
+  await expect(edit.getByRole("textbox", { name: "Maximum loan (USD)" })).toHaveValue("30,000,000");
+  await edit.getByRole("textbox", { name: "Minimum loan (USD)" }).fill("500,000");
+  await edit.getByRole("textbox", { name: /^States/ }).fill("CA, AZ");
+  await edit.getByRole("button", { name: "Save lending profile" }).click();
+  await expect(edit.getByRole("status")).toHaveText("Lending profile saved.");
+  await expect(profile.getByText("$500,000.00 – $30,000,000.00")).toBeVisible();
+  await expect(profile.getByText("CA, AZ", { exact: true })).toBeVisible();
+  // A second save from the same (refreshed) form is not refused as stale.
+  await edit.getByRole("textbox", { name: /^States/ }).fill("CA, AZ, NV");
+  await edit.getByRole("button", { name: "Save lending profile" }).click();
+  await expect(edit.getByRole("status")).toHaveText("Lending profile saved.");
+  await expect(profile.getByText("CA, AZ, NV", { exact: true })).toBeVisible();
+  await expectAccessibleAndReflows(page, "lending profile");
+
+  await page.goto(`${base}/lenders?q=fund`);
+  await expect(section(page, "Lender list").getByRole("row").filter({ hasText: "Sample Private Fund (demo)" })).toContainText("$500,000.00 – $30,000,000.00");
+
+  // An old lender-panel link lands on the same lender, keeping its fragment.
+  await page.goto(`${base}/deals/lenders/${FUND}#accounts`);
+  await expect(page).toHaveURL(`${base}/lenders/${FUND}#accounts`);
+  await expect(page.getByRole("heading", { name: "Sample Private Fund (demo)", level: 1 })).toBeVisible();
 });
 
 test("a principal opens a portal link and saves their profile", async ({ page, browser }) => {

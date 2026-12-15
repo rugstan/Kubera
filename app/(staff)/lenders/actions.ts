@@ -68,7 +68,7 @@ const dealPath = (id: string) => {
 /** Return path that keeps the deal-metrics query string the staff member was working with. */
 function backTo(f: FormData): string {
   const id = str(f, "dealId");
-  const base = UUID.test(id) ? `/lenders/deals/${id}` : "/lenders";
+  const base = UUID.test(id) ? `/lenders/deals/${id}` : "/lenders/match";
   const q = str(f, "returnQuery");
   return q && /^[\w=&%.+\-]*$/.test(q) ? `${base}?${q}` : base;
 }
@@ -76,30 +76,55 @@ function backTo(f: FormData): string {
 // Credit boxes ----------------------------------------------------------------------------
 
 export async function importRegistrationsAction(): Promise<never> {
-  return run("/lenders", "write", async ({ staff, rt }) => {
+  return run("/lenders/review", "write", async ({ staff, rt }) => {
     const r = await importLenderRegistrations({ boxes: rt.store, partners: rt.partners, desk: rt.desk.store, now: rt.desk.now }, staff.actor);
     const parts = [`${r.created} new`, `${r.updated} refreshed`, `${r.unchanged} unchanged`, `${r.skipped} already reviewed`];
     return `Imported lender registrations: ${parts.join(", ")}.${r.errors.length ? ` ${r.errors.length} could not be read: ${r.errors.slice(0, 2).join("; ")}` : ""}`;
   });
 }
 
+/**
+ * The lender page's Credit boxes section, with a notice shown there. The id is
+ * the saved box's own lender (never a URL or an id taken from the form), and
+ * must be a UUID; anything else goes to Box review.
+ */
+function lenderBoxesPath(lenderId: string | null, notice: string): string {
+  if (!lenderId || !UUID.test(lenderId)) return withParam("/lenders/review", "notice", notice);
+  return `${withParam(withParam(`/lenders/${lenderId}`, "notice", notice), "at", "credit-boxes")}#credit-boxes`;
+}
+
+/** Refreshes every page that lists a box: Box review, the lender list's counts and the lender's own page. */
+function revalidateBoxViews(lenderId: string | null): void {
+  revalidatePath("/lenders/review");
+  revalidatePath("/lenders");
+  if (lenderId && UUID.test(lenderId)) revalidatePath(`/lenders/${lenderId}`);
+}
+
 export async function saveBoxAction(f: FormData): Promise<never> {
   const id = str(f, "boxId");
-  let target = "/lenders";
+  // back=lender: the form was opened from a lender page (Add a credit box); go back there after saving.
+  const toLender = str(f, "back") === "lender";
+  let target = "/lenders/review";
+  let lenderId: string | null = null;
   try {
     const staff = requirePermission(await currentStaff(), "write");
     const rt = lenderRuntime();
     if (!rt) throw new LenderMatchError("Lender matching storage is not configured");
+    // Saved exactly as from any other form: a new or edited box is pending review until a broker approves it.
     const box = await saveCreditBox(
       { boxes: rt.store, desk: rt.desk.store, now: rt.desk.now },
       { id: id || null, expectedVersion: str(f, "recordVersion") ? int(f, "recordVersion") : undefined, lenderId: str(f, "lenderId") || null, terms: boxTermsFromForm(f) },
       staff.actor,
     );
-    target = withParam(`/lenders/boxes/${box.id}`, "notice", box.status === "pending_review" ? "Saved. The box is waiting for broker review before matching uses it." : "Saved.");
+    lenderId = box.lenderId;
+    const notice = box.status === "pending_review" ? "Saved. The box is waiting for broker review before matching uses it." : "Saved.";
+    target = toLender && box.lenderId ? lenderBoxesPath(box.lenderId, notice) : withParam(`/lenders/boxes/${box.id}`, "notice", notice);
   } catch (err) {
-    target = withParam(id ? `/lenders/boxes/${encodeURIComponent(id)}` : "/lenders/boxes/new", "error", messageOf(err));
+    const picked = str(f, "lenderId");
+    const retry = id ? `/lenders/boxes/${encodeURIComponent(id)}` : toLender && UUID.test(picked) ? `/lenders/boxes/new?lender=${picked}` : "/lenders/boxes/new";
+    target = withParam(retry, "error", messageOf(err));
   }
-  revalidatePath("/lenders");
+  revalidateBoxViews(lenderId);
   redirect(target);
 }
 
@@ -107,7 +132,7 @@ const REVIEW_OPS: Record<string, CreditBoxStatus | "verify"> = { approve: "appro
 
 export async function reviewBoxAction(f: FormData): Promise<never> {
   const id = str(f, "boxId");
-  const back = str(f, "back") === "box" && UUID.test(id) ? `/lenders/boxes/${id}` : "/lenders";
+  const back = str(f, "back") === "box" && UUID.test(id) ? `/lenders/boxes/${id}` : "/lenders/review";
   return run(back, "write", async ({ staff, rt }) => {
     const op = REVIEW_OPS[str(f, "op")];
     if (!op) throw new FormInputError("Unknown review action");
@@ -117,6 +142,7 @@ export async function reviewBoxAction(f: FormData): Promise<never> {
       return "Marked verified today.";
     }
     const box = await reviewCreditBox(deps, { id, expectedVersion: int(f, "recordVersion"), to: op, note: str(f, "note") || null, lenderId: str(f, "lenderId") || null, verify: str(f, "verify") === "on" }, staff.actor);
+    revalidateBoxViews(box.lenderId);
     return `${box.label}: ${box.status.replace("_", " ")}.`;
   });
 }

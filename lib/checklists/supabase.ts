@@ -3,6 +3,7 @@
 // exported for tests.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { chunk, selectAllPages } from "@/lib/supabase/batch";
 import type { Condition } from "./conditions";
 import type { NewChecklistItem } from "./engine";
 import type { HmMetrics, HmUnderwriting, HmUnderwritingData } from "./hm-underwriting";
@@ -149,6 +150,36 @@ function hmToRow(d: HmUnderwritingData, metrics: HmMetrics, preparedBy: string):
   };
 }
 
+/**
+ * Rows of a per-deal table for many deals: deal ids go 100 to a request
+ * (the list is in the URL) and each request reads every page (PostgREST caps a
+ * response at its max-rows). Within a deal, rows come back in `order`, then id.
+ */
+async function rowsByDeal(
+  db: SupabaseClient,
+  table: string,
+  dealIds: readonly string[],
+  order: string,
+  what: string,
+  statuses?: readonly string[],
+): Promise<Map<string, Row[]>> {
+  const out = new Map<string, Row[]>();
+  for (const id of dealIds) out.set(id, []);
+  for (const part of chunk([...out.keys()])) {
+    const rows = await selectAllPages<Row>(what, (from, to) => {
+      let q = db.from(table).select("*").in("deal_id", part);
+      if (statuses) q = q.in("status", [...statuses]);
+      return q.order("deal_id").order(order).order("id").range(from, to);
+    });
+    for (const r of rows) out.get(String(r.deal_id))?.push(r);
+  }
+  return out;
+}
+
+function mapGroups<T>(groups: Map<string, Row[]>, map: (r: Row) => T): Map<string, T[]> {
+  return new Map([...groups].map(([id, rows]) => [id, rows.map(map)]));
+}
+
 export function supabaseChecklistStore(db: SupabaseClient): ChecklistStore {
   return {
     async createChecklist(c: NewDealChecklist, items: NewChecklistItem[], now: Date) {
@@ -184,6 +215,9 @@ export function supabaseChecklistStore(db: SupabaseClient): ChecklistStore {
       const { data, error } = await db.from("deal_checklist_items").select("*").eq("deal_id", dealId).order("sort_order").limit(2000);
       if (error) fail("checklist items lookup failed", error);
       return (data ?? []).map((r) => itemFromRow(r as Row));
+    },
+    async itemsForDeals(dealIds) {
+      return mapGroups(await rowsByDeal(db, "deal_checklist_items", dealIds, "sort_order", "checklist items lookup"), itemFromRow);
     },
     async getItem(id) {
       const { data, error } = await db.from("deal_checklist_items").select("*").eq("id", id).maybeSingle();
@@ -245,6 +279,9 @@ export function supabaseChecklistStore(db: SupabaseClient): ChecklistStore {
       if (error) fail("file list failed", error);
       return (data ?? []).map((r) => fileFromRow(r as Row));
     },
+    async filesForDeals(dealIds, opts = {}) {
+      return mapGroups(await rowsByDeal(db, "checklist_item_files", dealIds, "created_at", "file list", opts.statuses), fileFromRow);
+    },
     async countFiles(itemId) {
       const { count, error } = await db.from("checklist_item_files").select("id", { count: "exact", head: true }).eq("item_id", itemId).neq("status", "rejected");
       if (error) fail("file count failed", error);
@@ -269,6 +306,9 @@ export function supabaseChecklistStore(db: SupabaseClient): ChecklistStore {
       const { data, error } = await db.from("conditions").select("*").eq("deal_id", dealId).order("created_at").limit(1000);
       if (error) fail("condition list failed", error);
       return (data ?? []).map((r) => conditionFromRow(r as Row));
+    },
+    async conditionsForDeals(dealIds) {
+      return mapGroups(await rowsByDeal(db, "conditions", dealIds, "created_at", "condition list"), conditionFromRow);
     },
     async updateCondition(id, expectedVersion, patch, now) {
       const { data, error } = await db

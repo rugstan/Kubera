@@ -54,6 +54,46 @@ describe("lender rows", () => {
   });
 });
 
+describe("updateLender with expectedUpdatedAt", () => {
+  it("writes only while the row's updatedAt is the one the caller read", async () => {
+    const { store, a } = await world();
+    const later = new Date(T0.getTime() + 60_000);
+    const saved = await store.updateLender(a.id, { appetiteNotes: "First" }, "broker:ana", later, { expectedUpdatedAt: a.updatedAt });
+    expect(saved).toMatchObject({ appetiteNotes: "First", updatedAt: later.toISOString() });
+    await expect(store.updateLender(a.id, { appetiteNotes: "Second" }, "broker:lee", later, { expectedUpdatedAt: a.updatedAt })).rejects.toThrow(ConcurrentUpdateError);
+    expect((await store.getLender(a.id))!.appetiteNotes).toBe("First");
+    // Without the option, an update is unconditional as before.
+    expect(await store.updateLender(a.id, { appetiteNotes: "Third" }, "broker:lee", later)).toMatchObject({ appetiteNotes: "Third" });
+  });
+});
+
+describe("slim lender reads", () => {
+  it("lists only id, name, programs, loan types and active, by name, honoring activeOnly", async () => {
+    const { store, a, b } = await world();
+    const off = await store.insertLender(lenderInput({ name: "Archer Bridge", active: false, programs: ["PRIVATE_BRIDGE"], loanTypes: ["bridge"] }), "broker:ana", T0);
+    const options = await store.listLenderOptions();
+    expect(options.map((o) => o.name)).toEqual(["Archer Bridge", "Cambridge Realty Capital", "Greystone"]);
+    expect(options[0]).toEqual({ id: off.id, name: "Archer Bridge", programs: ["PRIVATE_BRIDGE"], loanTypes: ["bridge"], active: false });
+    for (const o of options) expect(Object.keys(o).sort()).toEqual(["active", "id", "loanTypes", "name", "programs"]);
+    expect((await store.listLenderOptions({ activeOnly: true })).map((o) => o.id)).toEqual([a.id, b.id]);
+  });
+
+  it("finds one lender by its exact name, with the derived recipient", async () => {
+    const { store, a } = await world();
+    await addPrimaryContact(store, a.id, { fullName: "Kim Park", email: "kim@cambridge.example" });
+    expect(await store.getLenderByName("Cambridge Realty Capital")).toMatchObject({ id: a.id, contactEmail: "kim@cambridge.example", contactName: "Kim Park" });
+    expect(await store.getLenderByName("cambridge realty capital")).toBeNull();
+    expect(await store.getLenderByName("Nobody Lending")).toBeNull();
+  });
+
+  it("returns null when several lenders share the name, so no caller picks one of them", async () => {
+    const { store } = await world();
+    expect(await store.getLenderByName("Greystone")).not.toBeNull();
+    await store.insertLender(lenderInput({ name: "Greystone", submissionEmail: "desk@other-greystone.example" }), "broker:ana", T0);
+    expect(await store.getLenderByName("Greystone")).toBeNull();
+  });
+});
+
 describe("contacts", () => {
   it("inserts contacts as non-primary; setPrimaryLenderContact switches the one primary", async () => {
     const { store, a } = await world();

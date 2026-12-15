@@ -172,6 +172,18 @@ test.describe("financing-page request form", () => {
     await expect(requestForm(page).getByRole("alert")).toBeVisible();
   });
 
+  test("says so when the server could not save the request, and keeps the form", async ({ page }) => {
+    await mockJsonApi(page, "/api/qualify", { status: 503, body: { error: "We couldn't save your request just now.", reason: "lead_not_saved" } });
+    await gotoHydrated(page, "/financing/office-loans");
+    await fillRequest(page);
+    await requestForm(page).getByRole("button", { name: "Send to an advisor" }).click();
+    const alert = requestForm(page).getByRole("alert");
+    await expect(alert).toContainText("We couldn't save your request just now, so it has not reached us.");
+    await expect(alert).toContainText("deals@corincommercial.com");
+    await expect(requestForm(page).getByRole("heading", { name: /a licensed advisor will follow up/i })).toHaveCount(0);
+    await expect(requestForm(page).getByRole("button", { name: "Send to an advisor" })).toBeEnabled();
+  });
+
   test("the link under the page's actions takes keyboard users to the form", async ({ page }) => {
     await gotoHydrated(page, "/financing/industrial-loans");
     // The hero's link; on a desktop the sticky side card repeats it, pointing at the same form.

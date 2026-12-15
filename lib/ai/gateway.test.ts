@@ -1,6 +1,6 @@
 import type { BetaMessage, BetaMessageStreamParams } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MemoryTracer } from "@/lib/langfuse";
+import { LangfuseTracer, MemoryTracer } from "@/lib/langfuse";
 import { createGateway, GatewayUnavailableError, MODELS, providerModelId, RoutingRefusedError } from "./gateway";
 import { AnthropicProvider, buildClaudeParams, supportsServerFallback, type AnthropicLike } from "./gateway/anthropic";
 import { FakeModelProvider } from "./gateway/fake";
@@ -147,6 +147,76 @@ describe("gateway behavior", () => {
     expect(tracer.traces[0]!.id).toBe("run-1");
     expect(tracer.generations[0]).toMatchObject({ name: "mail.classify", model: MODELS.claudeBulk, provider: "anthropic", usage: { inputTokens: 10, outputTokens: 5 } });
     expect(tracer.flushes).toBe(1);
+  });
+
+  it("keeps the prompt and reply in the trace by default", async () => {
+    const { gateway, tracer } = setup();
+    await gateway.complete({ model: MODELS.claudeBulk, purpose: "classification", system: "S", messages: [{ role: "user", content: "hello" }], maxTokens: 10, trace: { name: "mail.classify" } });
+    expect(tracer.generations[0]).toMatchObject({ input: { system: "S", messages: [{ role: "user", content: "hello" }] }, output: "claude says hi" });
+  });
+
+  it("leaves the prompt and reply out of the trace when a call opts out of content", async () => {
+    const { gateway, anthropic, tracer } = setup();
+    await gateway.complete({ model: MODELS.claudeBulk, purpose: "classification", system: "S", messages: [{ role: "user", content: "Phoenix bridge, 70% LTV" }], maxTokens: 10, trace: { name: "lenders.intake", captureContent: false } });
+    expect(anthropic.requests[0]!.messages[0]!.content).toBe("Phoenix bridge, 70% LTV"); // the model still gets it
+    const g = tracer.generations[0]!;
+    expect(g).toMatchObject({ name: "lenders.intake", model: MODELS.claudeBulk, usage: { inputTokens: 10, outputTokens: 5 } });
+    expect(g.input).toBeUndefined();
+    expect(g.output).toBeUndefined();
+    expect(JSON.stringify(tracer.traces)).not.toContain("Phoenix");
+    expect(JSON.stringify(tracer.traces)).not.toContain("claude says hi");
+  });
+
+  it("keeps an opted-out call's text out of Langfuse even when content capture is on", async () => {
+    const bodies: string[] = [];
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      bodies.push(String(init.body));
+      return new Response("{}", { status: 207 });
+    }) as unknown as typeof fetch;
+    const anthropic = new FakeModelProvider("anthropic", { text: '{"program":"PRIVATE_BRIDGE"}' });
+    const gateway = createGateway({ providers: { anthropic }, tracer: new LangfuseTracer({ publicKey: "pk", secretKey: "sk", baseUrl: "https://lf.test", captureContent: true, fetch: fetchImpl }) });
+    const ask = (captureContent?: false) => gateway.complete({ model: MODELS.claudeBulk, purpose: "classification", messages: [{ role: "user", content: "Phoenix bridge" }], maxTokens: 10, trace: { name: "t", ...(captureContent === false ? { captureContent } : {}) } });
+    await ask(false);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).not.toContain("Phoenix");
+    expect(bodies[0]).not.toContain("PRIVATE_BRIDGE");
+    expect(bodies[0]).toContain("generation-create");
+    await ask(); // the same call without the opt-out is captured, so the check above means something
+    expect(bodies[1]).toContain("Phoenix");
+  });
+
+  it("keeps an opted-out call's error text out of the trace", async () => {
+    const { gateway, anthropic, tracer } = setup();
+    anthropic.reply(() => {
+      throw new TypeError("bad request: Phoenix bridge");
+    });
+    await expect(gateway.complete({ model: MODELS.claudeBulk, purpose: "classification", messages: [{ role: "user", content: "Phoenix bridge" }], maxTokens: 10, trace: { name: "t", captureContent: false } })).rejects.toThrow("bad request");
+    expect(tracer.generations[0]).toMatchObject({ level: "ERROR", statusMessage: "TypeError" });
+  });
+
+  it("waits for the trace flush on serverless and sends it in the background on a long-lived server", async () => {
+    const run = async (awaitFlush: boolean) => {
+      const tracer = new MemoryTracer();
+      let flushed = false;
+      tracer.flush = () => new Promise<void>((resolve) => setTimeout(() => ((flushed = true), resolve()), 60));
+      const gateway = createGateway({ providers: { anthropic: new FakeModelProvider("anthropic", { text: "ok" }) }, tracer, awaitFlush });
+      const res = await gateway.complete({ model: MODELS.claudeBulk, purpose: "classification", messages: [{ role: "user", content: "hi" }], maxTokens: 10 });
+      return { res, flushedOnReturn: flushed, settled: () => new Promise((r) => setTimeout(r, 90)).then(() => flushed) };
+    };
+    const vps = await run(false);
+    expect(vps.res.text).toBe("ok");
+    expect(vps.flushedOnReturn).toBe(false);
+    expect(await vps.settled()).toBe(true);
+
+    const vercel = await run(true);
+    expect(vercel.flushedOnReturn).toBe(true);
+  });
+
+  it("a failing background flush never fails the call", async () => {
+    const tracer = new MemoryTracer();
+    tracer.flush = () => Promise.reject(new Error("ingestion down"));
+    const gateway = createGateway({ providers: { anthropic: new FakeModelProvider("anthropic", { text: "ok" }) }, tracer, awaitFlush: false });
+    await expect(gateway.complete({ model: MODELS.claudeBulk, purpose: "classification", messages: [{ role: "user", content: "hi" }], maxTokens: 10 })).resolves.toMatchObject({ text: "ok" });
   });
 
   it("records failed calls as error generations and rethrows", async () => {

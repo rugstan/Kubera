@@ -216,7 +216,7 @@ export function matchLenders(input: { profile: DealProfile; boxes: readonly Cred
     const failures = knockouts(box, profile);
     if (!lender) failures.push("Linked panel lender is missing");
     else if (!lender.active) failures.push("Lender is inactive on the panel");
-    else if (!lender.programs.includes(profile.program)) failures.push("Panel record has no appetite for this program (update the panel)");
+    else if (!lender.programs.includes(profile.program)) failures.push("Lending profile has no appetite for this program (update the lender's lending profile)");
     if (failures.length || !lender) {
       excluded.push({ lender, box, failures });
       continue;
@@ -249,7 +249,7 @@ export function fallbackSuggestions(program: DealProgram, lenders: readonly Lend
     return {
       name: lender?.name ?? name,
       lender,
-      reason: lender ? "Static routing table (no approved credit box covers this program yet)" : "Static routing table; not on the lender panel — add it before sending",
+      reason: lender ? "Static routing table (no approved credit box covers this program yet)" : "Static routing table; not on the lender list — add it before sending",
     };
   });
 }

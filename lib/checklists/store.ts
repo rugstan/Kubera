@@ -34,6 +34,8 @@ export interface ChecklistStore {
   listChecklists(opts?: { limit?: number }): Promise<DealChecklist[]>;
   checklistsForDeal(dealId: string): Promise<DealChecklist[]>;
   itemsForDeal(dealId: string): Promise<DealChecklistItem[]>;
+  /** itemsForDeal for many deals at once (a few chunked reads instead of one per deal). Every id is a key, in the order given. */
+  itemsForDeals(dealIds: readonly string[]): Promise<Map<string, DealChecklistItem[]>>;
   getItem(id: string): Promise<DealChecklistItem | null>;
   insertItems(checklistId: string, items: NewChecklistItem[], now: Date): Promise<DealChecklistItem[]>;
   /** Optimistic update: applies only when the stored version matches; bumps the version. */
@@ -45,12 +47,16 @@ export interface ChecklistStore {
   fileByDocumentId(documentId: string): Promise<ChecklistItemFile | null>;
   updateFile(id: string, patch: Partial<Pick<ChecklistItemFile, "status" | "rejectReason" | "uploadedAt" | "sizeBytes" | "contentType">>): Promise<ChecklistItemFile>;
   filesForDeal(dealId: string): Promise<ChecklistItemFile[]>;
+  /** filesForDeal for many deals at once, optionally only files in the given states. Every id is a key, in the order given. */
+  filesForDeals(dealIds: readonly string[], opts?: { statuses?: readonly ChecklistItemFile["status"][] }): Promise<Map<string, ChecklistItemFile[]>>;
   /** Uploads started (pending_upload) by this uploader for an item, for quotas. */
   countFiles(itemId: string): Promise<number>;
 
   insertCondition(row: NewConditionRow, now: Date): Promise<Condition>;
   getCondition(id: string): Promise<Condition | null>;
   conditionsForDeal(dealId: string): Promise<Condition[]>;
+  /** conditionsForDeal for many deals at once. Every id is a key, in the order given. */
+  conditionsForDeals(dealIds: readonly string[]): Promise<Map<string, Condition[]>>;
   updateCondition(id: string, expectedVersion: number, patch: Partial<Omit<Condition, "id" | "dealId" | "version" | "createdAt" | "updatedAt">>, now: Date): Promise<Condition>;
 
   getHmUnderwriting(dealId: string): Promise<HmUnderwriting | null>;
@@ -59,6 +65,13 @@ export interface ChecklistStore {
 }
 
 const clone = <T>(v: T): T => structuredClone(v);
+
+/** Runs a per-deal reader for each id: the memory store's batch readers are its single-deal readers, so they agree by construction. */
+async function perDeal<T>(dealIds: readonly string[], read: (dealId: string) => Promise<T[]>): Promise<Map<string, T[]>> {
+  const out = new Map<string, T[]>();
+  for (const id of dealIds) if (!out.has(id)) out.set(id, await read(id));
+  return out;
+}
 
 export class MemoryChecklistStore implements ChecklistStore {
   readonly checklists = new Map<string, DealChecklist>();
@@ -90,6 +103,10 @@ export class MemoryChecklistStore implements ChecklistStore {
 
   async itemsForDeal(dealId: string) {
     return [...this.items.values()].filter((i) => i.dealId === dealId).sort((a, b) => a.sortOrder - b.sortOrder).map(clone);
+  }
+
+  async itemsForDeals(dealIds: readonly string[]) {
+    return perDeal(dealIds, (id) => this.itemsForDeal(id));
   }
 
   async getItem(id: string) {
@@ -147,6 +164,11 @@ export class MemoryChecklistStore implements ChecklistStore {
     return [...this.files.values()].filter((f) => f.dealId === dealId).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map(clone);
   }
 
+  async filesForDeals(dealIds: readonly string[], opts: { statuses?: readonly ChecklistItemFile["status"][] } = {}) {
+    const statuses = opts.statuses ? new Set<string>(opts.statuses) : null;
+    return perDeal(dealIds, async (id) => (await this.filesForDeal(id)).filter((f) => !statuses || statuses.has(f.status)));
+  }
+
   async countFiles(itemId: string) {
     return [...this.files.values()].filter((f) => f.itemId === itemId && f.status !== "rejected").length;
   }
@@ -165,6 +187,10 @@ export class MemoryChecklistStore implements ChecklistStore {
 
   async conditionsForDeal(dealId: string) {
     return [...this.conditions.values()].filter((c) => c.dealId === dealId).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map(clone);
+  }
+
+  async conditionsForDeals(dealIds: readonly string[]) {
+    return perDeal(dealIds, (id) => this.conditionsForDeal(id));
   }
 
   async updateCondition(id: string, expectedVersion: number, patch: Partial<Omit<Condition, "id" | "dealId" | "version" | "createdAt" | "updatedAt">>, now: Date) {

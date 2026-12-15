@@ -32,8 +32,12 @@ export type GatewayRequest = {
    * the route's ceiling; "redact" masks what is above it and re-checks.
    */
   onSensitive?: "refuse" | "redact";
-  /** Tracing labels. */
-  trace?: { name: string; traceId?: string; metadata?: Record<string, unknown> };
+  /**
+   * Tracing labels. `captureContent: false` keeps this call's prompt, reply and
+   * error text out of the trace even when LANGFUSE_CAPTURE_CONTENT is on (the
+   * metadata, token counts and timing are still recorded).
+   */
+  trace?: { name: string; traceId?: string; metadata?: Record<string, unknown>; captureContent?: false };
   signal?: AbortSignal;
 };
 

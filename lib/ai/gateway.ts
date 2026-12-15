@@ -16,7 +16,7 @@
 // mail classifier falls back to rules).
 
 import { assertRoutable, isModelProvider, prepareForRoute, providerForModel, RoutingRefusedError, type ModelProvider, type RouteDecision } from "@/lib/ai/routing";
-import { getTracer, type Tracer } from "@/lib/langfuse";
+import { flushTraces, getTracer, type Tracer } from "@/lib/langfuse";
 import { AnthropicProvider } from "./gateway/anthropic";
 import { NVIDIA_BASE_URL, OpenAICompatibleProvider, XAI_BASE_URL } from "./gateway/openai-compatible";
 import {
@@ -58,6 +58,8 @@ export type GatewayDeps = {
   providers: Partial<Record<ModelProvider, ModelProviderClient>>;
   tracer?: Tracer;
   now?: () => number;
+  /** Wait for the trace flush before returning; default awaitTraceFlush() (lib/langfuse): yes on Vercel, no on the VPS. */
+  awaitFlush?: boolean;
 };
 
 /**
@@ -143,6 +145,7 @@ export function createGateway(deps: GatewayDeps): ModelGateway {
         tags: [provider, req.purpose],
         metadata: { purpose: req.purpose, level: decision.level, categories: decision.categories, ...req.trace?.metadata },
       });
+      const keepContent = req.trace?.captureContent !== false;
       const started = now();
       const startTime = new Date(started);
       try {
@@ -156,8 +159,7 @@ export function createGateway(deps: GatewayDeps): ModelGateway {
           provider,
           startTime,
           endTime: new Date(started + latencyMs),
-          input: { system, messages },
-          output: result.text,
+          ...(keepContent ? { input: { system, messages }, output: result.text } : {}),
           usage: result.usage,
           level: refused ? "WARNING" : "DEFAULT",
           ...(refused ? { statusMessage: `refusal${result.refusalCategory ? `:${result.refusalCategory}` : ""}` } : {}),
@@ -182,12 +184,14 @@ export function createGateway(deps: GatewayDeps): ModelGateway {
           startTime,
           endTime: new Date(now()),
           level: "ERROR",
-          statusMessage: err instanceof Error ? err.message.slice(0, 300) : "error",
+          // An error message can quote the request, so an opted-out call records only the error's name.
+          statusMessage: err instanceof Error ? (keepContent ? err.message.slice(0, 300) : err.name) : "error",
         });
         trace.end({ level: "ERROR" });
         throw err;
       } finally {
-        await tracer.flush();
+        // Awaited on serverless (Vercel), in the background on a long-lived server.
+        await flushTraces(tracer, deps.awaitFlush);
       }
     },
   };

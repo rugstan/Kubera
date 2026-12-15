@@ -83,6 +83,11 @@ export async function seriousViolations(page: Page, context?: string) {
     }
     return true;
   });
+  // While a navigation or a server-action refresh is still rendering, the
+  // document can briefly have no <title>, and axe run in that moment reports
+  // document-title. Wait for the title (up to 10 s). A page that never gets one
+  // still fails the document-title rule below.
+  await page.waitForFunction(() => document.title.trim() !== "", undefined, { timeout: 10_000 }).catch(() => {});
   await page.addScriptTag({ path: path.resolve(import.meta.dirname, "../node_modules/axe-core/axe.min.js") });
   const results = await page.evaluate(
     async ({ context }) => {

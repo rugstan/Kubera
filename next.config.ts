@@ -11,7 +11,10 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   cacheLife: {
-    rates: { stale: 300, revalidate: 900, expire: 86_400 },
+    // FRED publishes once per business day. The rates cron (app/api/cron/rates,
+    // every 15 minutes) refreshes the "rates" tag as soon as the figures change;
+    // this hourly revalidation is only the fallback if that job stops running.
+    rates: { stale: 300, revalidate: 3_600, expire: 86_400 },
   },
   poweredByHeader: false,
   // Next renders every request from an "HTML-limited" bot (Bingbot, Applebot,
@@ -27,7 +30,16 @@ const nextConfig: NextConfig = {
   async redirects() {
     // The AI-use page was folded into the privacy policy. The destination has no
     // fragment, so an old /privacy/ai#request link keeps its anchor on /privacy.
-    return [{ source: "/privacy/ai", destination: "/privacy", permanent: true }];
+    // The lender panel moved from the deal desk to the Lenders area. Query strings
+    // pass through (a saved /deals/lenders?type=dscr filter keeps its filters), and
+    // the destinations have no fragment, so /deals/lenders/<id>#accounts keeps it.
+    // Redirects run before proxy.ts and the pages, so a signed-out visitor lands
+    // on the new URL first and is then asked to sign in with `next` under /lenders.
+    return [
+      { source: "/privacy/ai", destination: "/privacy", permanent: true },
+      { source: "/deals/lenders", destination: "/lenders", permanent: true },
+      { source: "/deals/lenders/:id", destination: "/lenders/:id", permanent: true },
+    ];
   },
   async headers() {
     return [

@@ -5,7 +5,7 @@ import { inboundMailDeps } from "@/lib/mail/server";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { agentWorkflowHooks } from "./agents-server";
 import type { OutboundExecutor, WorkflowDeps } from "./deps";
-import { createCronRelayFunctions } from "./cron-relay";
+import { createCronRelayFunctions, cronRelayEnabled } from "./cron-relay";
 import { createWorkflowFunctions } from "./functions";
 import { MemoryIdempotencyStore, supabaseIdempotencyStore } from "./idempotency";
 import { MemoryAgentRunStore, supabaseAgentRunStore } from "./runs";
@@ -64,8 +64,12 @@ type ServedFunction = ReturnType<typeof createWorkflowFunctions>[number] | Retur
 
 let functions: ServedFunction[] | undefined;
 
-/** The functions /api/inngest serves (created once): workflows, agents and the frequent scheduled jobs (./cron-relay.ts). */
+/**
+ * The functions /api/inngest serves (created once): workflows, agents and the
+ * frequent scheduled jobs (./cron-relay.ts). CRON_RELAY=off leaves the
+ * scheduled jobs out, for a host whose system cron runs them.
+ */
 export function workflowFunctions(): ServedFunction[] {
-  functions ??= [...createWorkflowFunctions(workflowDeps, agentWorkflowHooks), ...createCronRelayFunctions()];
+  functions ??= [...createWorkflowFunctions(workflowDeps, agentWorkflowHooks), ...(cronRelayEnabled() ? createCronRelayFunctions() : [])];
   return functions;
 }

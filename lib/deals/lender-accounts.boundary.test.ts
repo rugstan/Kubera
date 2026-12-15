@@ -34,7 +34,7 @@ describe("lender account ciphertext boundary", () => {
   it("scans the app, lib and components sources", () => {
     expect(files.length).toBeGreaterThan(200);
     expect(files).toContain("lib/deals/lender-accounts.ts");
-    expect(files).toContain("app/(staff)/deals/lenders/[id]/page.tsx");
+    expect(files).toContain("app/(staff)/lenders/[id]/page.tsx");
   });
 
   it("mentions the sealed number and its accessors only in the allowlisted files", () => {

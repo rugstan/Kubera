@@ -1,4 +1,4 @@
-// Lender panel server actions (contact info, contacts, account numbers and the
+// Lender server actions (lending profile, contact info, contacts, account numbers and the
 // reveal) against the in-memory demo desks in fake-auth mode: permissions,
 // UUID checks, fixed messages with the forms' field labels, and no account
 // number in any URL, form state or log. The detail-page forms (contact info,
@@ -119,7 +119,7 @@ describe("write actions", () => {
       await call(() => actions.deleteLenderAccountAction(form({ lenderId: BANK, accountId: ACCOUNT }))),
     ];
     for (const u of urls) {
-      expect(u.pathname).toBe(`/deals/lenders/${BANK}`);
+      expect(u.pathname).toBe(`/lenders/${BANK}`);
       expect(u.searchParams.get("error")).toMatch(/needs write access/);
     }
     const states = [
@@ -204,7 +204,9 @@ describe("account numbers", () => {
     for (const label of ["Acct 000123456789", "SSN 123-45-6789", "Card 4111 1111 1111 1111", "pw: Summer2026!"]) {
       const u = await submit(actions.addLenderAccountAction, { lenderId: BANK, kind: "other", label, accountNumber: "CORIN-1" });
       expect(u.error, label).toBe("Label: Put the number itself in Account number: a label cannot hold an account, card or Social Security number or a password.");
-      expect(JSON.stringify(u)).not.toMatch(/000123456789|6789|4111|Summer/);
+      // `at` is the response timestamp in ms; its digits can contain "4111" or "6789" by chance.
+      const { at: _at, ...echoed } = u as typeof u & { at?: number };
+      expect(JSON.stringify(echoed)).not.toMatch(/000123456789|6789|4111|Summer/);
     }
     const u = await submit(actions.updateLenderAccountAction, { lenderId: BANK, accountId: ACCOUNT, recordVersion: "1", label: "Acct 000123456789" });
     expect(u.error).toMatch(/^Label: .*a label cannot hold/);
@@ -288,10 +290,10 @@ describe("lenderAction", () => {
     const missing = await call(() => actions.lenderAction(form({ lenderId: BANK, op: "" })));
     expect(missing.searchParams.get("error")).toBe("Unknown lender action");
     const bad = await call(() => actions.lenderAction(form({ lenderId: "not-a-uuid", op: "toggle" })));
-    expect(bad.pathname).toBe("/deals/lenders");
+    expect(bad.pathname).toBe("/lenders");
     expect(bad.searchParams.get("error")).toBeTruthy();
     const back = await call(() => actions.lenderAction(form({ lenderId: BANK, op: "verify", back: "detail" })));
-    expect(back.pathname).toBe(`/deals/lenders/${BANK}`);
+    expect(back.pathname).toBe(`/lenders/${BANK}`);
     expect(back.searchParams.get("notice")).toBe("Verification date updated.");
   });
 });
@@ -306,10 +308,19 @@ describe("saveLenderAction", () => {
   it("adds the lender with its primary contact and lands on the new lender's page", async () => {
     as(who.broker);
     const u = await call(() => actions.saveLenderAction(lenderForm({ contactName: "Jordan Park", contactEmail: "Jordan@Harbor.example" })));
-    expect(u.pathname).toMatch(/^\/deals\/lenders\/[0-9a-f-]{36}$/);
+    expect(u.pathname).toMatch(/^\/lenders\/[0-9a-f-]{36}$/);
     expect(u.searchParams.get("notice")).toMatch(/^Lender added\./);
     const l = (await store().getLender(u.pathname.split("/").pop()!))!;
     expect(l).toMatchObject({ primaryContactName: "Jordan Park", contactEmail: "jordan@harbor.example", contactName: "Jordan Park", submissionEmail: null });
+  });
+
+  it("refuses a name another lender already has, trimmed and in any case, and adds nothing", async () => {
+    as(who.broker);
+    const count = store().lenders.size;
+    const u = await call(() => actions.saveLenderAction(lenderForm({ name: "  example community BANK (demo) " })));
+    expect(u.pathname).toBe("/lenders/new");
+    expect(u.searchParams.get("error")).toBe("Name: another lender is already called “Example Community Bank (demo)”. Use a different name, or edit that lender instead.");
+    expect(store().lenders.size).toBe(count);
   });
 
   it("files an email without a name as the submission inbox, and validates before inserting", async () => {
@@ -319,7 +330,7 @@ describe("saveLenderAction", () => {
     expect(l).toMatchObject({ submissionEmail: "deals@harbor.example", primaryContactId: null, contactEmail: "deals@harbor.example" });
     const count = store().lenders.size;
     const bad = await call(() => actions.saveLenderAction(lenderForm({ contactName: "Jordan Park", contactEmail: "not an email" })));
-    expect(bad.pathname).toBe("/deals/lenders");
+    expect(bad.pathname).toBe("/lenders/new");
     expect(bad.searchParams.get("error")).toMatch(/email/i);
     expect(store().lenders.size).toBe(count);
   });
@@ -348,11 +359,11 @@ describe("loan types", () => {
   it("stores ticked loan types, and refuses unknown ones without inserting", async () => {
     as(who.broker);
     const u = await call(() => actions.saveLenderAction(lenderForm({}, ["hotel"])));
-    expect(u.searchParams.get("notice")).toBe("Lender added. Add contact info, contacts and account numbers below.");
+    expect(u.searchParams.get("notice")).toBe("Lender added. Next: add its credit box, then contact info, contacts and account numbers below.");
     expect((await store().getLender(u.pathname.split("/").pop()!))!.loanTypes).toEqual(["hotel"]);
     const count = store().lenders.size;
     const bad = await call(() => actions.saveLenderAction(lenderForm({}, ["bogus"])));
-    expect(bad.pathname).toBe("/deals/lenders");
+    expect(bad.pathname).toBe("/lenders/new");
     expect(bad.searchParams.get("error")).toMatch(/^Loan types: /);
     expect(store().lenders.size).toBe(count);
   });
@@ -366,7 +377,7 @@ describe("loan types", () => {
 
     as(who.broker);
     const saved = await call(() => actions.saveLenderLoanTypesAction(typesForm({ lenderId: FUND, op: "save", loanTypesWas: was }, ["dscr", "bridge"])));
-    expect(saved.pathname).toBe(`/deals/lenders/${FUND}`);
+    expect(saved.pathname).toBe(`/lenders/${FUND}`);
     expect(saved.searchParams.get("notice")).toBe("Loan types saved.");
     expect((await store().getLender(FUND))!.loanTypes).toEqual(["bridge", "dscr"]);
 
@@ -387,13 +398,220 @@ describe("loan types", () => {
   it("returns a row action to the same filtered view, whitelisting the query", async () => {
     as(who.broker);
     const u = await call(() => actions.lenderAction(form({ lenderId: BANK, op: "verify", listQuery: "type=dscr&type=nope&evil=https://x.example&sort=added" })));
-    expect(`${u.pathname}${u.search}`).toMatch(/^\/deals\/lenders\?type=dscr&sort=added&notice=/);
+    expect(`${u.pathname}${u.search}`).toMatch(/^\/lenders\?type=dscr&sort=added&notice=/);
     expect(u.href).not.toContain("evil");
     expect(u.href).not.toContain("x.example");
     const back = await call(() => actions.lenderAction(form({ lenderId: BANK, op: "verify", back: "detail", listQuery: "type=dscr" })));
-    expect(`${back.pathname}`).toBe(`/deals/lenders/${BANK}`);
+    expect(`${back.pathname}`).toBe(`/lenders/${BANK}`);
     const abs = await call(() => actions.lenderAction(form({ lenderId: BANK, op: "verify", listQuery: "//evil.example/x" })));
-    expect(abs.pathname).toBe("/deals/lenders");
+    expect(abs.pathname).toBe("/lenders");
     expect(abs.host).toBe("localhost");
+  });
+});
+
+describe("saveLenderProfileAction", () => {
+  const DSCR = "20000000-0000-4000-8000-000000000003";
+  /** The profile form as the lender page renders it (FUND, Sample Private Fund, unless another id is given), with `over` typed on top. */
+  const profileForm = async (over: Record<string, string> = {}, programs: string[] = ["PRIVATE_BRIDGE", "HARD_MONEY"], lenderId = FUND) => {
+    const l = (await store().getLender(lenderId))!;
+    const f = form({
+      lenderId,
+      updatedAt: l.updatedAt,
+      name: l.name,
+      category: l.category,
+      categoryEvidenceRef: l.categoryEvidenceRef ?? "",
+      minLoan: "250,000",
+      maxLoan: "25,000,000",
+      states: "",
+      assetTypes: "",
+      appetiteNotes: "",
+      feeSplitKind: "none",
+      feeSplitValue: "",
+      feeAgreementRef: "",
+      ...over,
+    });
+    for (const p of programs) f.append("programs", p);
+    return f;
+  };
+  const save = async (f: FormData) => {
+    const state = await actions.saveLenderProfileAction({}, f);
+    expect(typeof state.at).toBe("number");
+    return state;
+  };
+
+  it("lets a broker set category, evidence, programs, size, states and fee split, leaving loan types and contact info alone", async () => {
+    as(who.broker);
+    const before = (await store().getLender(FUND))!;
+    const f = await profileForm({ category: "CFL_LICENSEE", categoryEvidenceRef: "CFL 60DBO-12345", minLoan: "500,000", maxLoan: "30,000,000", states: "ca, nv", assetTypes: "multifamily, hotel", feeSplitKind: "percent_of_loan", feeSplitValue: "0.5", feeAgreementRef: "vault://agreements/fund.pdf", brokerFriendly: "on" }, ["PRIVATE_BRIDGE", "CONSTRUCTION"]);
+    const st = await save(f);
+    expect(st).toMatchObject({ notice: "Lending profile saved." });
+    const after = (await store().getLender(FUND))!;
+    expect(after).toMatchObject({
+      category: "CFL_LICENSEE",
+      categoryEvidenceRef: "CFL 60DBO-12345",
+      programs: ["PRIVATE_BRIDGE", "CONSTRUCTION"],
+      minLoanCents: 50_000_000,
+      maxLoanCents: 3_000_000_000,
+      states: ["CA", "NV"],
+      assetTypes: ["multifamily", "hotel"],
+      feeSplitKind: "percent_of_loan",
+      feeSplitValue: 0.5,
+      feeAgreementRef: "vault://agreements/fund.pdf",
+      brokerFriendly: true,
+      updatedBy: "staff:broker@corin.test",
+    });
+    expect(after.updatedAt).not.toBe(before.updatedAt);
+    // Not part of this form: loan types, active, verification, contact info.
+    expect(after).toMatchObject({ loanTypes: before.loanTypes, active: before.active, verifiedAt: before.verifiedAt, websiteUrl: before.websiteUrl, contactInfoVersion: before.contactInfoVersion });
+  });
+
+  it("marks the appetite verified today only when asked", async () => {
+    as(who.broker);
+    const st = await save(await profileForm({ verifiedNow: "on" }));
+    expect(st.notice).toBe("Lending profile saved and marked verified today.");
+    const l = (await store().getLender(FUND))!;
+    expect(Date.now() - Date.parse(l.verifiedAt!)).toBeLessThan(60_000);
+    expect(l.verifiedBy).toBe("staff:broker@corin.test");
+  });
+
+  it("refuses an analyst and changes nothing", async () => {
+    as(who.analyst);
+    const before = JSON.stringify(await store().getLender(FUND));
+    const st = await save(await profileForm({ name: "Renamed Fund" }));
+    expect(st.error).toMatch(/needs write access/);
+    expect(JSON.stringify(await store().getLender(FUND))).toBe(before);
+  });
+
+  it("refuses a stale form: someone changed the lender after the page was rendered", async () => {
+    as(who.broker);
+    const f = await profileForm({ appetiteNotes: "Mine" });
+    await store().updateLender(FUND, { appetiteNotes: "Theirs" }, "staff:other@corin.test", new Date(Date.now() + 5_000));
+    const st = await save(f);
+    expect(st.error).toBe("Someone else changed this lender. Reload and try again.");
+    expect((await store().getLender(FUND))!.appetiteNotes).toBe("Theirs");
+    // No updatedAt at all is refused the same way.
+    f.set("updatedAt", "");
+    expect((await save(f)).error).toBe("Someone else changed this lender. Reload and try again.");
+  });
+
+  it("names refused fields by their labels and saves nothing", async () => {
+    as(who.broker);
+    const before = JSON.stringify(await store().getLender(FUND));
+    expect((await save(await profileForm({}, ["PRIVATE_BRIDGE", "BOGUS"]))).error).toMatch(/^Programs: /);
+    expect((await save(await profileForm({ minLoan: "9,000,000", maxLoan: "1,000,000" }))).error).toBe("Maximum loan: Maximum loan is below the minimum");
+    expect((await save(await profileForm({ feeSplitKind: "percent_of_lender_fee", feeSplitValue: "50" }))).error).toBe("Fee / correspondent agreement ref: A fee split needs the signed fee / correspondent agreement on file");
+    expect((await save(await profileForm({ minLoan: "two million" }))).error).toBe("Minimum loan: enter a dollar amount, for example 2,500,000");
+    expect((await save(await profileForm({ category: "BANKISH" }))).error).toMatch(/^Lender category: /);
+    expect(JSON.stringify(await store().getLender(FUND))).toBe(before);
+  });
+
+  it("saves a lender loaded with no deal program (as some directory lenders were), keeping its programs empty", async () => {
+    as(who.broker);
+    expect((await store().getLender(DSCR))!.programs).toEqual([]);
+    const st = await save(await profileForm({ category: "CFL_LICENSEE", categoryEvidenceRef: "CFL 60DBO-99999", minLoan: "100,000", maxLoan: "3,000,000" }, [], DSCR));
+    expect(st).toMatchObject({ notice: "Lending profile saved." });
+    expect(await store().getLender(DSCR)).toMatchObject({ programs: [], category: "CFL_LICENSEE", categoryEvidenceRef: "CFL 60DBO-99999" });
+    // Adding a lender still needs a program.
+    const f = form({ name: "No Program Capital", category: "CFL_LICENSEE", feeSplitKind: "none" });
+    const add = await call(() => actions.saveLenderAction(f));
+    expect(add.pathname).toBe("/lenders/new");
+    expect(add.searchParams.get("error")).toBe("Programs: Pick at least one program");
+  });
+
+  it("refuses a rename to another lender's name (trimmed, any case), and lets a lender re-case its own", async () => {
+    as(who.broker);
+    const bankBefore = JSON.stringify(await store().getLender(BANK));
+    const clash = await save(await profileForm({ name: "  sample PRIVATE fund (demo) " }, ["SBA_504"], BANK));
+    expect(clash.error).toBe("Name: another lender is already called “Sample Private Fund (demo)”. Use a different name, or edit that lender instead.");
+    expect(JSON.stringify(await store().getLender(BANK))).toBe(bankBefore);
+    expect((await save(await profileForm({ name: "SAMPLE Private Fund (demo)" }))).notice).toBe("Lending profile saved.");
+    expect((await store().getLender(FUND))!.name).toBe("SAMPLE Private Fund (demo)");
+    expect((await save(await profileForm({ name: "Sample Private Fund II (demo)" }))).notice).toBe("Lending profile saved.");
+  });
+
+  it("refuses an id that is not a UUID or not a lender", async () => {
+    as(who.broker);
+    const f = await profileForm();
+    f.set("lenderId", "fund");
+    expect((await save(f)).error).toBe("Not found");
+    f.set("lenderId", "20000000-0000-4000-8000-000000000999");
+    expect((await save(f)).error).toBe("Lender not found");
+  });
+});
+
+describe("saveLenderAction from a /partners registration (fromBox)", () => {
+  const PARTNER = "40000000-0000-4000-8000-000000000001";
+  const boxes = () => demo.demoDesks()!.lenderStore;
+  const registrationBox = (over: Record<string, unknown> = {}) =>
+    boxes().insertBox(
+      {
+        label: "Harbor Bridge Capital · Debt fund (registration)",
+        programs: ["PRIVATE_BRIDGE"],
+        assetClasses: [],
+        states: ["CA"],
+        minLoanCents: 50_000_000,
+        maxLoanCents: 2_000_000_000,
+        maxLtvPct: 70,
+        maxLtcPct: null,
+        minDscr: null,
+        minDebtYieldPct: null,
+        lienPositions: ["first"],
+        recourse: null,
+        maxTermMonths: null,
+        maxAmortizationMonths: null,
+        maxIoMonths: null,
+        rateMinPct: null,
+        rateMaxPct: null,
+        originationFeePct: null,
+        brokerCompensationPct: 1,
+        typicalCloseDays: null,
+        franchiseRequirements: null,
+        notes: "Imported from the /partners registration.",
+        lenderId: null,
+        partnerId: PARTNER,
+        source: "partner_registration",
+        status: "pending_review",
+        verifiedAt: null,
+        verifiedBy: null,
+        reviewedAt: null,
+        reviewedBy: null,
+        reviewNote: null,
+        ...over,
+      },
+      "import",
+      new Date(),
+    );
+  const fromForm = (fromBox: string) => {
+    const f = form({ name: "Harbor Bridge Capital", category: "CFL_LICENSEE", feeSplitKind: "none", states: "CA", minLoan: "500,000", maxLoan: "20,000,000", fromBox });
+    f.append("programs", "PRIVATE_BRIDGE");
+    return f;
+  };
+
+  it("creates the lender with the registration's partner id and links its box, which stays pending review", async () => {
+    as(who.broker);
+    const box = await registrationBox();
+    const u = await call(() => actions.saveLenderAction(fromForm(box.id)));
+    const id = u.pathname.split("/").pop()!;
+    expect(u.pathname).toBe(`/lenders/${id}`);
+    expect(u.searchParams.get("notice")).toBe("Lender added from the /partners registration. Its credit box is linked below and waits for broker review.");
+    expect(await store().getLender(id)).toMatchObject({ name: "Harbor Bridge Capital", partnerId: PARTNER });
+    const linked = (await boxes().getBox(box.id))!;
+    expect(linked).toMatchObject({ lenderId: id, status: "pending_review", reviewedAt: null, maxLtvPct: 70, notes: "Imported from the /partners registration.", recordVersion: 2 });
+  });
+
+  it("refuses a box that is already linked or is not a registration, and adds nothing", async () => {
+    as(who.broker);
+    const count = store().lenders.size;
+    const linked = await registrationBox({ lenderId: BANK, partnerId: "40000000-0000-4000-8000-000000000002" });
+    const taken = await call(() => actions.saveLenderAction(fromForm(linked.id)));
+    expect(`${taken.pathname}?fromBox=${taken.searchParams.get("fromBox")}`).toBe(`/lenders/new?fromBox=${linked.id}`);
+    expect(taken.searchParams.get("error")).toBe("That registration's credit box is already linked to a lender");
+    const staffBox = await registrationBox({ lenderId: BANK, partnerId: null, source: "staff" });
+    expect((await call(() => actions.saveLenderAction(fromForm(staffBox.id)))).searchParams.get("error")).toBe("Registration box not found");
+    const bogus = await call(() => actions.saveLenderAction(fromForm("https://evil.example/")));
+    expect(bogus.pathname).toBe("/lenders/new");
+    expect(bogus.searchParams.get("fromBox")).toBeNull();
+    expect(bogus.searchParams.get("error")).toBe("Registration box not found");
+    expect(store().lenders.size).toBe(count);
   });
 });
