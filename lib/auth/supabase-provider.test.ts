@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
-import { SupabaseAuthProvider, aalFromJwt, mapSupabaseError } from "./supabase-provider";
+import { SupabaseAuthProvider, aalFromJwt, mapPasswordSignInError, mapPasswordUpdateError, mapSupabaseError } from "./supabase-provider";
 
 const jwt = (claims: Record<string, unknown>) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
 const future = () => Math.floor(Date.now() / 1000) + 3600;
@@ -32,6 +32,45 @@ describe("mapSupabaseError", () => {
     [{ code: "unexpected_failure", status: 500 }, "unavailable"],
   ])("%o → %s", (err, code) => {
     expect(mapSupabaseError({ ...err, message: "x" } as never).code).toBe(code);
+  });
+});
+
+describe("mapPasswordSignInError", () => {
+  it.each([
+    [{ code: "invalid_credentials", status: 400 }, "invalid_credentials"],
+    // Older GoTrue answers {"error":"invalid_grant"} with no error code: a bare 400.
+    [{ code: undefined, status: 400 }, "invalid_credentials"],
+    [{ code: "invalid_grant", status: 400 }, "invalid_credentials"],
+    [{ code: "email_not_confirmed", status: 400 }, "invalid_credentials"],
+    [{ code: "user_banned", status: 400 }, "invalid_credentials"],
+    [{ code: "validation_failed", status: 422 }, "invalid_credentials"],
+    [{ code: undefined, status: 429 }, "rate_limited"],
+    [{ code: "over_request_rate_limit", status: 429 }, "rate_limited"],
+    [{ code: "email_provider_disabled", status: 422 }, "unavailable"],
+    [{ code: "unexpected_failure", status: 500 }, "unavailable"],
+    [{ code: undefined, status: 0 }, "unavailable"],
+  ])("%o → %s", (err, code) => {
+    expect(mapPasswordSignInError({ ...err, message: "x" } as never).code).toBe(code);
+  });
+
+  it("never passes GoTrue's wording on for a wrong email or password", () => {
+    expect(mapPasswordSignInError({ code: "user_not_found", status: 400, message: "User not found" } as never).message).toBe("Invalid login credentials");
+  });
+});
+
+describe("mapPasswordUpdateError", () => {
+  it.each([
+    [{ code: "weak_password", status: 422 }, "weak_password"],
+    [{ code: undefined, status: 422 }, "weak_password"],
+    [{ code: "same_password", status: 422 }, "same_password"],
+    [{ code: "reauthentication_needed", status: 400 }, "reauthentication_needed"],
+    [{ code: "over_request_rate_limit", status: 429 }, "rate_limited"],
+    [{ code: "session_not_found", status: 403 }, "invalid_session"],
+    [{ code: "bad_jwt", status: 401 }, "invalid_session"],
+    [{ code: "validation_failed", status: 400 }, "unavailable"],
+    [{ code: "unexpected_failure", status: 500 }, "unavailable"],
+  ])("%o → %s", (err, code) => {
+    expect(mapPasswordUpdateError({ ...err, message: "x" } as never).code).toBe(code);
   });
 });
 
@@ -94,5 +133,59 @@ describe("SupabaseAuthProvider", () => {
       fakeClient({ setSession: vi.fn().mockResolvedValue({ error: null }), mfa: { challengeAndVerify: vi.fn().mockResolvedValue({ data: null, error: { code: "mfa_verification_failed", status: 422, message: "Invalid TOTP code" } }) } }),
     );
     await expect(p.verifyTotp({ accessToken: "a", refreshToken: "r", expiresAt: future() }, "f1", "000000")).rejects.toMatchObject({ code: "mfa_failed" });
+  });
+});
+
+describe("SupabaseAuthProvider passwords", () => {
+  it("signs in with email and password (POST /token?grant_type=password) for an aal1 session", async () => {
+    const access = jwt({ aal: "aal1" });
+    const signInWithPassword = vi.fn().mockResolvedValue({
+      data: { session: { access_token: access, refresh_token: "rt", expires_at: 2_000_000_000, user: { id: "u1", email: "Pat@Corin.test" } }, user: { id: "u1" } },
+      error: null,
+    });
+    const p = new SupabaseAuthProvider({ url: "u", anonKey: "k" }, () => fakeClient({ signInWithPassword }));
+    expect(await p.signInWithPassword("pat@corin.test", "harbor lantern okra")).toEqual({
+      accessToken: access,
+      refreshToken: "rt",
+      expiresAt: 2_000_000_000,
+      user: { id: "u1", email: "pat@corin.test" },
+      aal: "aal1",
+    });
+    expect(signInWithPassword).toHaveBeenCalledWith({ email: "pat@corin.test", password: "harbor lantern okra" });
+  });
+
+  it("answers a wrong password and an unknown email the same way", async () => {
+    const signInWithPassword = vi
+      .fn()
+      .mockResolvedValueOnce({ data: { session: null, user: null }, error: { code: "invalid_credentials", status: 400, message: "Invalid login credentials" } })
+      .mockResolvedValueOnce({ data: { session: null, user: null }, error: { code: undefined, status: 400, message: "Invalid login credentials" } })
+      .mockResolvedValueOnce({ data: { session: null, user: null }, error: { code: "over_request_rate_limit", status: 429, message: "slow down" } });
+    const p = new SupabaseAuthProvider({ url: "u", anonKey: "k" }, () => fakeClient({ signInWithPassword }));
+    await expect(p.signInWithPassword("pat@corin.test", "wrong")).rejects.toMatchObject({ code: "invalid_credentials" });
+    await expect(p.signInWithPassword("nobody@corin.test", "wrong")).rejects.toMatchObject({ code: "invalid_credentials" });
+    await expect(p.signInWithPassword("pat@corin.test", "wrong")).rejects.toMatchObject({ code: "rate_limited" });
+  });
+
+  it("updates the password on the signed-in session (PUT /user) and maps refusals", async () => {
+    const setSession = vi.fn().mockResolvedValue({ error: null });
+    const updateUser = vi
+      .fn()
+      .mockResolvedValueOnce({ data: { user: { id: "u1" } }, error: null })
+      .mockResolvedValueOnce({ data: { user: null }, error: { code: "weak_password", status: 422, message: "Password is known to be weak" } })
+      .mockResolvedValueOnce({ data: { user: null }, error: { code: "same_password", status: 422, message: "New password should be different" } });
+    const p = new SupabaseAuthProvider({ url: "u", anonKey: "k" }, () => fakeClient({ setSession, updateUser }));
+    const tokens = { accessToken: jwt({ aal: "aal2" }), refreshToken: "rt", expiresAt: future() };
+    await p.updatePassword(tokens, "harbor lantern okra");
+    expect(setSession).toHaveBeenCalledWith({ access_token: tokens.accessToken, refresh_token: "rt" });
+    expect(updateUser).toHaveBeenCalledWith({ password: "harbor lantern okra" });
+    await expect(p.updatePassword(tokens, "password")).rejects.toMatchObject({ code: "weak_password" });
+    await expect(p.updatePassword(tokens, "harbor lantern okra")).rejects.toMatchObject({ code: "same_password" });
+  });
+
+  it("refuses a password change on a session the server no longer accepts", async () => {
+    const p = new SupabaseAuthProvider({ url: "u", anonKey: "k" }, () =>
+      fakeClient({ setSession: vi.fn().mockResolvedValue({ error: { code: "session_not_found", status: 403, message: "Session not found" } }), updateUser: vi.fn() }),
+    );
+    await expect(p.updatePassword({ accessToken: "a", refreshToken: "r", expiresAt: future() }, "harbor lantern okra")).rejects.toMatchObject({ code: "invalid_session" });
   });
 });

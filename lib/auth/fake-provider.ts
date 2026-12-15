@@ -1,10 +1,12 @@
 // In-memory identity provider for tests, local development and the e2e suite.
 // It mirrors Supabase Auth semantics the app relies on: unknown emails get no
-// code (and no error), codes are single use with a TTL and an attempt limit,
-// refresh tokens rotate, TOTP factors start unverified and a verified code
-// upgrades the session to aal2. It is refused in production (lib/auth/config.ts).
+// code (and no error), a wrong email and a wrong password fail the same way,
+// codes are single use with a TTL and an attempt limit, refresh tokens rotate,
+// a password change signs the user's other sessions out, TOTP factors start
+// unverified and a verified code upgrades the session to aal2. It is refused
+// in production (lib/auth/config.ts).
 
-import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { AuthError, type AuthProvider } from "./provider";
 import { generateTotpSecret, otpauthUri, verifyTotp } from "./totp";
 import type { Aal, AuthSession, AuthTokens, AuthUser, TotpEnrollment, TotpFactor } from "./types";
@@ -12,7 +14,7 @@ import type { Aal, AuthSession, AuthTokens, AuthUser, TotpEnrollment, TotpFactor
 type Clock = () => number;
 
 type FakeFactor = TotpFactor & { secret: string };
-type FakeUser = AuthUser & { factors: FakeFactor[] };
+type FakeUser = AuthUser & { factors: FakeFactor[]; password?: { salt: string; hash: Buffer } };
 type PendingCode = { code: string; tokenHash: string; expiresAt: number; attempts: number };
 type SessionRecord = { userId: string; aal: Aal; expiresAt: number; revoked: boolean };
 
@@ -24,6 +26,9 @@ export type FakeAuthOptions = {
   codeTtlSeconds?: number;
   maxCodeAttempts?: number;
 };
+
+/** GoTrue's default minimum password length; the app's own policy (lib/auth/password-policy.ts) is stricter. */
+const PROVIDER_MIN_PASSWORD_LENGTH = 6;
 
 export type SentEmail = { email: string; code: string; magicLink: string; at: number };
 
@@ -46,11 +51,12 @@ export class FakeAuthProvider implements AuthProvider {
     this.maxAttempts = opts.maxCodeAttempts ?? 5;
   }
 
-  /** Adds an account (admins invite staff; nobody self-registers). */
-  addUser(input: { email: string; id?: string; totpSecret?: string }): AuthUser {
+  /** Adds an account (admins invite staff; nobody self-registers). Without a password it signs in only after a reset. */
+  addUser(input: { email: string; id?: string; totpSecret?: string; password?: string }): AuthUser {
     const email = input.email.trim().toLowerCase();
     const user: FakeUser = { id: input.id ?? randomUUID(), email, factors: [] };
     if (input.totpSecret) user.factors.push({ id: randomUUID(), status: "verified", friendlyName: "Authenticator", secret: input.totpSecret });
+    if (input.password) user.password = hashPassword(input.password);
     this.users.set(email, user);
     return { id: user.id, email };
   }
@@ -99,6 +105,26 @@ export class FakeAuthProvider implements AuthProvider {
       return this.issue(this.users.get(email)!, "aal1");
     }
     throw new AuthError("invalid_code", "Link is invalid or has expired");
+  }
+
+  async signInWithPassword(email: string, password: string): Promise<AuthSession> {
+    const user = this.users.get(email.trim().toLowerCase());
+    // Unknown email, no password yet and a wrong password are indistinguishable.
+    if (!user?.password || !passwordMatches(user.password, password)) throw new AuthError("invalid_credentials", "Invalid login credentials");
+    return this.issue(user, "aal1");
+  }
+
+  async updatePassword(tokens: AuthTokens, password: string): Promise<void> {
+    const user = await this.requireUser(tokens);
+    if (password.length < PROVIDER_MIN_PASSWORD_LENGTH) throw new AuthError("weak_password", `Password should be at least ${PROVIDER_MIN_PASSWORD_LENGTH} characters.`);
+    if (user.password && passwordMatches(user.password, password)) throw new AuthError("same_password", "New password should be different from the old password.");
+    user.password = hashPassword(password);
+    // Like GoTrue: outstanding email codes are void and every other session ends.
+    this.codes.delete(user.email);
+    const current = hash(tokens.accessToken);
+    for (const [key, rec] of this.sessions) {
+      if (rec.userId === user.id && key !== current) rec.revoked = true;
+    }
   }
 
   async getSession(tokens: AuthTokens): Promise<AuthSession | null> {
@@ -179,4 +205,13 @@ export class FakeAuthProvider implements AuthProvider {
 
 function hash(token: string): string {
   return createHash("sha256").update(token).digest("hex");
+}
+
+// Salted SHA-256 is enough for an in-memory test double; GoTrue uses bcrypt.
+function hashPassword(password: string, salt = randomBytes(16).toString("hex")): { salt: string; hash: Buffer } {
+  return { salt, hash: createHash("sha256").update(`${salt}:${password}`).digest() };
+}
+
+function passwordMatches(stored: { salt: string; hash: Buffer }, password: string): boolean {
+  return timingSafeEqual(stored.hash, hashPassword(password, stored.salt).hash);
 }
