@@ -145,6 +145,7 @@ export function createGateway(deps: GatewayDeps): ModelGateway {
         tags: [provider, req.purpose],
         metadata: { purpose: req.purpose, level: decision.level, categories: decision.categories, ...req.trace?.metadata },
       });
+      const keepContent = req.trace?.captureContent !== false;
       const started = now();
       const startTime = new Date(started);
       try {
@@ -158,8 +159,7 @@ export function createGateway(deps: GatewayDeps): ModelGateway {
           provider,
           startTime,
           endTime: new Date(started + latencyMs),
-          input: { system, messages },
-          output: result.text,
+          ...(keepContent ? { input: { system, messages }, output: result.text } : {}),
           usage: result.usage,
           level: refused ? "WARNING" : "DEFAULT",
           ...(refused ? { statusMessage: `refusal${result.refusalCategory ? `:${result.refusalCategory}` : ""}` } : {}),
@@ -184,7 +184,8 @@ export function createGateway(deps: GatewayDeps): ModelGateway {
           startTime,
           endTime: new Date(now()),
           level: "ERROR",
-          statusMessage: err instanceof Error ? err.message.slice(0, 300) : "error",
+          // An error message can quote the request, so an opted-out call records only the error's name.
+          statusMessage: err instanceof Error ? (keepContent ? err.message.slice(0, 300) : err.name) : "error",
         });
         trace.end({ level: "ERROR" });
         throw err;

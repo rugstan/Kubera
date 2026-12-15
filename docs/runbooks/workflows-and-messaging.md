@@ -31,7 +31,7 @@ For either: set `MAIL_DOMAIN` (default `corincommercial.com`). Attachments land 
 
 ## Langfuse (tracing)
 
-Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`; `LANGFUSE_BASE_URL` defaults to the US cloud. Tracing sends metadata only. Keep `LANGFUSE_CAPTURE_CONTENT` empty unless counsel has approved sending prompt and response text (PII is redacted first) to the tracing vendor.
+Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`; `LANGFUSE_BASE_URL` defaults to the US cloud. Tracing sends metadata only. Keep `LANGFUSE_CAPTURE_CONTENT` empty unless counsel has approved sending prompt and response text (PII is redacted first) to the tracing vendor. A call can opt out whatever the setting (`trace.captureContent: false`); the lender assistant's read (`lenders.intake`) does, because its page tells staff the description is not saved.
 
 ## Email (Cloudflare Email Service) and Telnyx (SMS)
 

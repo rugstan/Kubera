@@ -3,6 +3,7 @@ import { callSummaryPrompt, CALL_SUMMARY_MODEL, summarizeCall } from "@/lib/agen
 import { extractionPrompt } from "@/lib/agents/documents/prompt";
 import { marketPrompt } from "@/lib/agents/intel/market";
 import { introPrompt } from "@/lib/agents/intel/outreach";
+import { intakePrompt, INTAKE_MODEL } from "@/lib/agents/lenders/intake-ai";
 import { parseTermSheet, termSheetPrompt, TERM_SHEET_MODEL } from "@/lib/agents/lenders/term-sheet";
 import { approvedModels } from "@/lib/agents/core/registry";
 import { createGateway, MODELS, xaiModel } from "@/lib/ai/gateway";
@@ -67,6 +68,7 @@ describe("AI task registry", () => {
       "documents.extract_text",
       "documents.extract_pdf",
       "lenders.term_sheet",
+      "lenders.intake",
       "prospecting.intro",
       "crm.call_summary",
       "intel.market_draft",
@@ -87,6 +89,7 @@ describe("AI task registry", () => {
     expect(d("documents.extract_text")).toBe(MODELS.claude);
     expect(d("documents.extract_pdf")).toBe(MODELS.claude);
     expect(d("lenders.term_sheet")).toBe(TERM_SHEET_MODEL);
+    expect(d("lenders.intake")).toBe(INTAKE_MODEL);
     expect(d("prospecting.intro")).toBe(MODELS.claudeMid);
     expect(d("crm.call_summary")).toBe(CALL_SUMMARY_MODEL);
     expect(d("intel.market_draft")).toBe(xaiModel({}));
@@ -104,6 +107,7 @@ describe("AI task registry", () => {
     expect(AI_TASKS["mail.triage"].purpose).toBe(classifierPrompt().purpose);
     expect(AI_TASKS["documents.extract_text"].purpose).toBe(extractionPrompt("T12").purpose);
     expect(AI_TASKS["lenders.term_sheet"].purpose).toBe(termSheetPrompt().purpose);
+    expect(AI_TASKS["lenders.intake"].purpose).toBe(intakePrompt().purpose);
     expect(AI_TASKS["crm.call_summary"].purpose).toBe(callSummaryPrompt().purpose);
     expect(AI_TASKS["prospecting.intro"].purpose).toBe("drafting");
     expect(AI_TASKS["intel.market_draft"].purpose).toBe("market_intel");
@@ -125,6 +129,9 @@ describe("allowed models", () => {
     // The assistant and the PDF reader call Anthropic directly; market intel is pinned to xAI.
     expect(modelRefusal("advisor.chat", NVIDIA, WITH_NVIDIA)).toEqual({ code: "provider_not_supported" });
     expect(modelRefusal("documents.extract_pdf", NVIDIA, WITH_NVIDIA)).toEqual({ code: "provider_not_supported" });
+    // The lender assistant's read is pinned to Anthropic.
+    expect(ids("lenders.intake", WITH_NVIDIA)).toEqual(CLAUDE);
+    expect(modelRefusal("lenders.intake", NVIDIA, WITH_NVIDIA)).toEqual({ code: "provider_not_supported" });
     expect(modelRefusal("intel.market_draft", MODELS.claude, {})).toEqual({ code: "provider_not_supported" });
   });
 

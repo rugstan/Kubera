@@ -5,7 +5,8 @@
 // purpose, token counts, latency, stop reason, routing level). Prompt and
 // completion text are sent only when LANGFUSE_CAPTURE_CONTENT=true, and even
 // then everything above `internal` is redacted first (lib/privacy/classification.ts),
-// so borrower PII never reaches the tracing vendor.
+// so borrower PII never reaches the tracing vendor. A gateway call can also opt
+// out of content altogether (`trace.captureContent: false`), whatever the env says.
 //
 // Missing keys → a no-op tracer (logged once). Tests use MemoryTracer.
 

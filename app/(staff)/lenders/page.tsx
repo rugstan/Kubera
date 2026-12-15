@@ -28,6 +28,17 @@ export default function LendersPage({ searchParams }: { searchParams: Search }) 
         <h1 className="mt-1 text-3xl font-semibold text-ink">Lenders</h1>
         <p className="mt-2 max-w-2xl text-sm text-titanium">Program appetite, broker-friendly flag and fee splits. Appetite not verified in {LENDER_STALE_AFTER_DAYS} days is stale and needs acknowledgment before a submission.</p>
       </div>
+      <section aria-labelledby="assistant-callout" className="bento flex flex-wrap items-center gap-x-6 gap-y-3 p-5">
+        <div className="min-w-0 flex-1 basis-64">
+          <h2 className="text-base font-semibold text-ink" id="assistant-callout">
+            Working a loan?
+          </h2>
+          <p className="mt-1 text-sm text-titanium">Describe it in plain English and the lender assistant lists the panel lenders whose approved credit boxes it suits, and why the others don&apos;t fit.</p>
+        </div>
+        <Link className="pill pill-primary min-h-11 max-w-full whitespace-normal text-center" href="/lenders/assistant">
+          Open the lender assistant
+        </Link>
+      </section>
       <Suspense fallback={<Loading label="lenders" />}>
         <LendersData searchParams={searchParams} />
       </Suspense>
