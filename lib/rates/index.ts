@@ -44,10 +44,23 @@ const SERIES: Record<keyof Benchmarks, string> = {
 
 type Observation = { date: string; value: number };
 
+const FRED_ORIGIN = "https://fred.stlouisfed.org";
+
+/**
+ * Where the series are read from: FRED, unless FRED_BASE_URL points elsewhere
+ * (tests and proxies only: the e2e suite serves fixed figures from
+ * e2e/fred-stub.mjs). Only https, or plain http on localhost, is accepted.
+ */
+export function fredBaseUrl(env: Record<string, string | undefined> = process.env): string {
+  const raw = env.FRED_BASE_URL?.trim().replace(/\/+$/, "");
+  if (raw && (/^https:\/\/[^/]+/.test(raw) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(raw))) return raw;
+  return FRED_ORIGIN;
+}
+
 async function fetchFredSeries(id: string): Promise<Observation[]> {
   const since = new Date(Date.now() - 21 * 86_400_000).toISOString().slice(0, 10);
   const res = await fetch(
-    `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${id}&cosd=${since}`,
+    `${fredBaseUrl()}/graph/fredgraph.csv?id=${id}&cosd=${since}`,
     { signal: AbortSignal.timeout(4_000) },
   );
   if (!res.ok) throw new Error(`FRED ${id}: HTTP ${res.status}`);

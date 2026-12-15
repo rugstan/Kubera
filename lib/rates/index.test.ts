@@ -4,7 +4,7 @@ import { FALLBACK_BENCHMARKS, FALLBACK_BENCHMARKS_AS_OF } from "@/lib/sizing/ass
 const cache = vi.hoisted(() => ({ lives: [] as unknown[] }));
 vi.mock("next/cache", () => ({ cacheLife: (profile: unknown) => cache.lives.push(profile), cacheTag: () => {} }));
 
-const { fetchMarketSnapshot, getMarketSnapshot, sameSnapshot } = await import("./index");
+const { fetchMarketSnapshot, fredBaseUrl, getMarketSnapshot, sameSnapshot } = await import("./index");
 
 const csv = (rows: [string, number][]) => ["observation_date,X", ...rows.map(([d, v]) => `${d},${v}`)].join("\n");
 
@@ -97,5 +97,30 @@ describe("getMarketSnapshot cache lifetime", () => {
     vi.stubGlobal("fetch", async () => (n++ === 0 ? new Response(csv([["2099-01-02", 4]])) : new Response("", { status: 503 })));
     expect((await getMarketSnapshot()).live).toBe(false);
     expect(cache.lives).toEqual(["minutes"]);
+  });
+});
+
+describe("fredBaseUrl", () => {
+  it("is FRED unless FRED_BASE_URL names an https origin or a local stub", () => {
+    expect(fredBaseUrl({})).toBe("https://fred.stlouisfed.org");
+    expect(fredBaseUrl({ FRED_BASE_URL: "" })).toBe("https://fred.stlouisfed.org");
+    expect(fredBaseUrl({ FRED_BASE_URL: "http://127.0.0.1:4813/" })).toBe("http://127.0.0.1:4813");
+    expect(fredBaseUrl({ FRED_BASE_URL: "http://localhost:4001" })).toBe("http://localhost:4001");
+    expect(fredBaseUrl({ FRED_BASE_URL: "https://fred-proxy.example.com" })).toBe("https://fred-proxy.example.com");
+    // Plain http elsewhere is refused.
+    expect(fredBaseUrl({ FRED_BASE_URL: "http://fred.example.com" })).toBe("https://fred.stlouisfed.org");
+  });
+
+  it("is where the series are read from", async () => {
+    const urls: string[] = [];
+    vi.stubEnv("FRED_BASE_URL", "http://127.0.0.1:4813");
+    vi.stubGlobal("fetch", async (url: string) => (urls.push(url), new Response(csv([["2026-10-30", 4.12]]))));
+    try {
+      await fetchMarketSnapshot();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(urls).toHaveLength(4);
+    expect(urls.every((u) => u.startsWith("http://127.0.0.1:4813/graph/fredgraph.csv?id="))).toBe(true);
   });
 });
