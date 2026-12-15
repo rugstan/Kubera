@@ -1,0 +1,267 @@
+import { describe, expect, it } from "vitest";
+import { emptyIntake, INTAKE_FIELDS, mergeIntake, parseLoanDescription, sanitizeIntake, setFields, STATE_OPTIONS, toDealProfile, type IntakeProfile } from "./intake";
+
+/** Only the fields the parser set, for compact expectations. */
+const read = (text: string) => {
+  const { profile, found, notes } = parseLoanDescription(text);
+  return { set: Object.fromEntries(Object.entries(profile).filter(([, v]) => v !== null)), found, notes };
+};
+const $ = (dollars: number) => dollars * 100;
+
+describe("parseLoanDescription", () => {
+  it("reads the example from the brief", () => {
+    const r = read("$4.2M bridge on a 60-unit multifamily in Phoenix, 70% LTV, 1.25 DSCR, needs to close in 30 days, non-recourse");
+    expect(r.set).toEqual({ program: "PRIVATE_BRIDGE", loanAmountCents: $(4_200_000), propertyState: "AZ", assetClass: "MULTIFAMILY", ltvPct: 70, dscr: 1.25, requiresNonRecourse: true, targetCloseDays: 30 });
+    expect(r.found).toEqual(["program", "loanAmountCents", "propertyState", "assetClass", "ltvPct", "dscr", "requiresNonRecourse", "targetCloseDays"]);
+    expect(r.notes).toEqual([]);
+  });
+
+  it.each([
+    ["$4.2M bridge", 4_200_000],
+    ["a 4.2 million bridge", 4_200_000],
+    ["need $850k", 850_000],
+    ["loan of 4,200,000", 4_200_000],
+    ["loan of 3.5mm", 3_500_000],
+    ["3.5MM loan", 3_500_000],
+    ["loan request 4200000", 4_200_000],
+    ["$1.2B portfolio loan", 1_200_000_000],
+    ["a 4.2 million dollar request", 4_200_000],
+    ["Phoenix, AZ $4,200,000", 4_200_000],
+  ])("reads the loan amount in %s", (text, dollars) => {
+    expect(parseLoanDescription(text).profile.loanAmountCents).toBe($(dollars));
+  });
+
+  it("prefers the loan amount over a purchase price or value, and works out LTV from them", () => {
+    expect(read("Purchase price $6,000,000, loan of $4.2 million").set).toEqual({ loanAmountCents: $(4_200_000), ltvPct: 70 });
+    expect(read("Purchase price $6,000,000, loan of $4.2 million").notes).toEqual(["LTV 70% is the $4,200,000 loan ÷ the $6,000,000 purchase price."]);
+    expect(read("loan $4.2M on a $6M purchase").set).toEqual({ loanAmountCents: $(4_200_000), ltvPct: 70 });
+    expect(read("Loan amount: $4.2M; appraised value $6M").notes).toEqual(["LTV 70% is the $4,200,000 loan ÷ the $6,000,000 value."]);
+    expect(read("Apartment building worth $10M, need $6.5M").set).toMatchObject({ loanAmountCents: $(6_500_000), ltvPct: 65 });
+    // A stated LTV wins over the worked-out one.
+    expect(read("$6M value and loan of 5MM, 70% LTV").set).toMatchObject({ loanAmountCents: $(5_000_000), ltvPct: 70 });
+    expect(read("$6M value and loan of 5MM, 70% LTV").notes).toEqual([]);
+    // LTC from a stated cost.
+    expect(read("$18M total project cost, $12M construction loan").set).toMatchObject({ program: "CONSTRUCTION", loanAmountCents: $(12_000_000), ltcPct: 66.67 });
+  });
+
+  it("never reads income, equity or a value alone as the loan", () => {
+    expect(read("$350k NOI, need $4M bridge").set).toMatchObject({ loanAmountCents: $(4_000_000) });
+    expect(read("property appraised at $6M").set).toEqual({});
+    expect(read("$2M of equity in the deal").set).toEqual({});
+    expect(read("Value-add $4M bridge").set).toEqual({ program: "PRIVATE_BRIDGE", loanAmountCents: $(4_000_000) });
+  });
+
+  it("does not read unit counts, percentages, multiples, areas or durations as dollars", () => {
+    expect(read("60-unit multifamily, 120 keys, 45,000 sf, 30 days, 75%, 1.25x").set.loanAmountCents).toBeUndefined();
+    expect(read("built in 1985, zip 85004").set).toEqual({});
+  });
+
+  it("drops loan amounts outside $50k–$2B", () => {
+    expect(read("loan of $10,000").set).toEqual({});
+    expect(read("a $2.5 billion portfolio loan").set).toEqual({});
+    expect(read("loan of $50,000").set).toEqual({ loanAmountCents: $(50_000) });
+  });
+
+  it.each([
+    ["in Texas", "TX"],
+    ["in west virginia", "WV"],
+    ["Washington, DC office", "DC"],
+    ["Seattle, Washington", "WA"],
+    ["Denver, CO", "CO"],
+    ["located in PA", "PA"],
+    ["Orlando FL", "FL"],
+    ["in Phoenix", "AZ"],
+    ["Salt Lake City apartments", "UT"],
+    ["St. Louis", "MO"],
+    ["Dallas multifamily in California", "CA"],
+  ])("reads the state from %s", (text, code) => {
+    expect(parseLoanDescription(text).profile.propertyState).toBe(code);
+  });
+
+  it.each([
+    "Kansas City apartments",
+    "Portland retail",
+    "Columbus office",
+    "a VA loan on apartments",
+    "OK, here is the deal",
+    "AL/MC facility",
+  ])("leaves the state empty for an ambiguous mention: %s", (text) => {
+    expect(parseLoanDescription(text).profile.propertyState).toBeNull();
+  });
+
+  it("prefers a named state over a city", () => {
+    expect(
+      parseLoanDescription("Indianapolis-based sponsor buying in Arkansas").profile.propertyState,
+    ).toBe("AR");
+  });
+
+  it.each([
+    ["70% LTV", "ltvPct", 70],
+    ["LTV 65%", "ltvPct", 65],
+    ["LTV of 72.5", "ltvPct", 72.5],
+    ["loan-to-value of 72.5%", "ltvPct", 72.5],
+    ["75% LTC", "ltcPct", 75],
+    ["loan to cost 80%", "ltcPct", 80],
+    ["9.5% debt yield", "debtYieldPct", 9.5],
+    ["debt yield of 8", "debtYieldPct", 8],
+    ["10% DY", "debtYieldPct", 10],
+    ["1.25 DSCR", "dscr", 1.25],
+    ["1.25x DSCR", "dscr", 1.25],
+    ["DSCR of 1.35x", "dscr", 1.35],
+    ["debt service coverage ratio 1.4", "dscr", 1.4],
+    ["1.30x coverage", "dscr", 1.3],
+    ["at 1.2x", "dscr", 1.2],
+  ] as const)("reads %s", (text, field, value) => {
+    expect(parseLoanDescription(text).profile[field]).toBe(value);
+  });
+
+  it("drops ratios outside their ranges", () => {
+    expect(read("LTV 120%").set).toEqual({});
+    expect(read("debt yield 60%").set).toEqual({});
+    expect(read("DSCR 7.5").set).toEqual({});
+    // A coverage figure next to "LTV" with no percent sign is not an LTV.
+    expect(read("DSCR 1.25 LTV").set).toEqual({ dscr: 1.25 });
+  });
+
+  it.each([
+    ["HUD 232 refinance", "HUD_232"],
+    ["HUD-232 loan", "HUD_232"],
+    ["232/223(f) refi", "HUD_232"],
+    ["skilled nursing facility", "HUD_232"],
+    ["assisted living in Ohio", "HUD_232"],
+    ["HUD 223(f) refi on a nursing home", "HUD_232"],
+    ["221(d)(4) new construction", "HUD_MULTIFAMILY"],
+    ["HUD 223(f) on apartments", "HUD_MULTIFAMILY"],
+    ["HUD multifamily refi", "HUD_MULTIFAMILY"],
+    ["SBA 7(a) for a car wash", "SBA_7A"],
+    ["SBA 7a", "SBA_7A"],
+    ["SBA 504 for an owner-user", "SBA_504"],
+    ["hotel CMBS", "HOTEL_CMBS"],
+    ["PIP bridge on a hotel", "PIP_BRIDGE"],
+    ["property improvement plan financing", "PIP_BRIDGE"],
+    ["agency loan", "AGENCY"],
+    ["Fannie DUS", "AGENCY"],
+    ["Freddie Optigo SBL", "AGENCY"],
+    ["bank loan", "BANK_LIFE_CO"],
+    ["life co execution", "BANK_LIFE_CO"],
+    ["life company", "BANK_LIFE_CO"],
+    ["bridge loan", "PRIVATE_BRIDGE"],
+    ["bridge-to-HUD on a memory care", "PRIVATE_BRIDGE"],
+    ["hard money", "HARD_MONEY"],
+    ["fix and flip", "HARD_MONEY"],
+    ["ground-up construction", "CONSTRUCTION"],
+    ["construction loan", "CONSTRUCTION"],
+    ["hard money bridge", "HARD_MONEY"],
+    ["$4.2M bridge on an assisted living", "PRIVATE_BRIDGE"],
+  ] as const)("maps %s to %s", (text, program) => {
+    expect(parseLoanDescription(text).profile.program).toBe(program);
+  });
+
+  it("leaves the program empty when no loan type is named", () => {
+    expect(parseLoanDescription("$5M on apartments in Dallas").profile.program).toBeNull();
+    // Plain "SBA" could be 7(a) or 504: not guessed.
+    expect(parseLoanDescription("SBA loan for a hotel").profile.program).toBeNull();
+  });
+
+  it.each([
+    ["60-unit multifamily", "MULTIFAMILY"],
+    ["garden apartments", "MULTIFAMILY"],
+    ["120-key hotel", "HOSPITALITY"],
+    ["a motel", "HOSPITALITY"],
+    ["skilled nursing", "SENIOR_LIVING"],
+    ["memory care", "SENIOR_LIVING"],
+    ["HUD 232", "SENIOR_LIVING"],
+    ["office building", "COMMERCIAL"],
+    ["self-storage", "COMMERCIAL"],
+    ["retail strip center", "COMMERCIAL"],
+    ["industrial warehouse", "COMMERCIAL"],
+  ] as const)("maps %s to the %s asset class", (text, asset) => {
+    expect(parseLoanDescription(text).profile.assetClass).toBe(asset);
+  });
+
+  it("reads lien position, recourse and time to close", () => {
+    expect(read("second lien").set).toEqual({ lienPosition: "second" });
+    expect(read("2nd position").set).toEqual({ lienPosition: "second" });
+    expect(read("first lien").set).toEqual({ lienPosition: "first" });
+    expect(read("non-recourse").set).toEqual({ requiresNonRecourse: true });
+    expect(read("nonrecourse please").set).toEqual({ requiresNonRecourse: true });
+    expect(read("recourse is fine").set).toEqual({ requiresNonRecourse: false });
+    expect(read("full recourse").set).toEqual({ requiresNonRecourse: false });
+    expect(read("needs to close in 30 days").set).toEqual({ targetCloseDays: 30 });
+    expect(read("close in 3 weeks").set).toEqual({ targetCloseDays: 21 });
+    expect(read("closing in 2 months").set).toEqual({ targetCloseDays: 60 });
+    expect(read("30-day close").set).toEqual({ targetCloseDays: 30 });
+    expect(read("closing in thirty days").set).toEqual({ targetCloseDays: 30 });
+    expect(read("fund within 45 days").set).toEqual({ targetCloseDays: 45 });
+  });
+
+  it.each(["", "   ", "Something about a loan with no details", "needs to close by end of month", "call me back tomorrow", "60 units, 3 stories, built 1990"])(
+    "leaves every field empty for %j",
+    (text) => {
+      expect(read(text)).toEqual({ set: {}, found: [], notes: [] });
+    },
+  );
+
+  it("reads masked text without guessing what was masked", () => {
+    expect(read("SSN [REDACTED:ssn], acct [REDACTED:account_number], $3M bridge").set).toEqual({ program: "PRIVATE_BRIDGE", loanAmountCents: $(3_000_000) });
+  });
+
+  it("is deterministic", () => {
+    const text = "PIP bridge on a 150-key hotel in Orlando FL, $9M, second lien";
+    expect(parseLoanDescription(text)).toEqual(parseLoanDescription(text));
+  });
+});
+
+describe("sanitizeIntake", () => {
+  it("keeps values in range and drops the rest", () => {
+    const ok = sanitizeIntake({ program: "AGENCY", loanAmountCents: $(4_200_000), propertyState: "tx", assetClass: "MULTIFAMILY", ltvPct: 70.456, ltcPct: 100, dscr: 1.25, debtYieldPct: 50, lienPosition: "second", requiresNonRecourse: false, targetCloseDays: 29.6 });
+    expect(ok).toEqual({ program: "AGENCY", loanAmountCents: $(4_200_000), propertyState: "TX", assetClass: "MULTIFAMILY", ltvPct: 70.46, ltcPct: 100, dscr: 1.25, debtYieldPct: 50, lienPosition: "second", requiresNonRecourse: false, targetCloseDays: 30 });
+    const bad = sanitizeIntake({ program: "MEZZ", loanAmountCents: $(49_999), propertyState: "ZZ", assetClass: "LAND", ltvPct: 0, ltcPct: 100.01, dscr: 5.01, debtYieldPct: -1, lienPosition: "third", requiresNonRecourse: "yes", targetCloseDays: 731 });
+    expect(bad).toEqual(emptyIntake());
+    expect(sanitizeIntake({ loanAmountCents: $(2_000_000_001) }).loanAmountCents).toBeNull();
+    expect(sanitizeIntake({ loanAmountCents: Number.NaN, ltvPct: Number.POSITIVE_INFINITY, targetCloseDays: 0 })).toEqual(emptyIntake());
+  });
+});
+
+describe("mergeIntake", () => {
+  const rules: IntakeProfile = { ...emptyIntake(), program: "PRIVATE_BRIDGE", loanAmountCents: $(4_000_000), ltvPct: 70, requiresNonRecourse: true };
+  it("fills and overrides with every value the overlay sets, and keeps the rest", () => {
+    const ai: IntakeProfile = { ...emptyIntake(), loanAmountCents: $(4_200_000), propertyState: "AZ", requiresNonRecourse: false };
+    expect(mergeIntake(rules, ai)).toEqual({ ...rules, loanAmountCents: $(4_200_000), propertyState: "AZ", requiresNonRecourse: false });
+  });
+  it("keeps the base when the overlay is empty", () => {
+    expect(mergeIntake(rules, emptyIntake())).toEqual(rules);
+    expect(setFields(rules)).toEqual(["program", "loanAmountCents", "ltvPct", "requiresNonRecourse"]);
+  });
+});
+
+describe("toDealProfile", () => {
+  it("needs a program, and fills the desk's defaults for lien and recourse", () => {
+    expect(toDealProfile(emptyIntake())).toBeNull();
+    expect(toDealProfile({ ...emptyIntake(), program: "AGENCY", propertyState: "TX" })).toEqual({
+      dealId: null,
+      program: "AGENCY",
+      loanAmountCents: null,
+      propertyState: "TX",
+      assetClass: null,
+      ltvPct: null,
+      ltcPct: null,
+      dscr: null,
+      debtYieldPct: null,
+      lienPosition: "first",
+      requiresNonRecourse: false,
+      targetCloseDays: null,
+      franchise: null,
+    });
+  });
+});
+
+describe("STATE_OPTIONS", () => {
+  it("lists the states, DC and territories by name, once each", () => {
+    expect(STATE_OPTIONS.length).toBe(54);
+    expect(new Set(STATE_OPTIONS.map((o) => o.value)).size).toBe(54);
+    expect(STATE_OPTIONS[0]).toEqual({ value: "AL", label: "Alabama" });
+    expect(STATE_OPTIONS.find((o) => o.value === "DC")).toEqual({ value: "DC", label: "District of Columbia" });
+    expect(INTAKE_FIELDS.length).toBe(11);
+  });
+});

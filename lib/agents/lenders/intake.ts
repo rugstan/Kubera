@@ -1,0 +1,545 @@
+// Lender assistant intake: what a staff member's plain-English loan
+// description says, as the fields the lender matcher scores (DealProfile).
+//
+// `parseLoanDescription` is the rules reader: pure, no network, deterministic.
+// It runs on every description, and on its own whenever the AI read
+// (./intake-ai.ts) is off, refused, rate-limited or unusable. It only reports
+// what the text states (plus LTV or LTC worked out from a stated loan and a
+// stated value or cost, which it says it did); anything else stays null and is
+// left for the staff member to fill in. It never chooses a lender: the
+// deterministic matcher (./matcher.ts) does that from approved credit boxes.
+//
+// The same range checks (`sanitizeIntake`) apply to the rules, the AI's output
+// and the editable form, so a value outside a plausible range is dropped
+// wherever it came from.
+
+import { dealPrograms, type DealProgram } from "@/lib/deals/types";
+import { US_STATES } from "./credit-box";
+import { assetClasses, lienPositions, type AssetClass, type DealProfile, type LienPosition } from "./types";
+
+export const INTAKE_FIELDS = ["program", "loanAmountCents", "propertyState", "assetClass", "ltvPct", "ltcPct", "dscr", "debtYieldPct", "lienPosition", "requiresNonRecourse", "targetCloseDays"] as const;
+export type IntakeField = (typeof INTAKE_FIELDS)[number];
+
+/** Plain-English names for the fields, for "read from your description" lines and error messages. */
+export const INTAKE_FIELD_LABELS: Readonly<Record<IntakeField, string>> = {
+  program: "program",
+  loanAmountCents: "loan amount",
+  propertyState: "state",
+  assetClass: "asset class",
+  ltvPct: "LTV",
+  ltcPct: "LTC",
+  dscr: "DSCR",
+  debtYieldPct: "debt yield",
+  lienPosition: "lien position",
+  requiresNonRecourse: "recourse",
+  targetCloseDays: "days to close",
+};
+
+/** What the assistant understood. null = not stated (the matcher does not test it). */
+export type IntakeProfile = {
+  program: DealProgram | null;
+  loanAmountCents: number | null;
+  propertyState: string | null;
+  assetClass: AssetClass | null;
+  ltvPct: number | null;
+  ltcPct: number | null;
+  dscr: number | null;
+  debtYieldPct: number | null;
+  lienPosition: LienPosition | null;
+  requiresNonRecourse: boolean | null;
+  targetCloseDays: number | null;
+};
+
+export type IntakeParse = {
+  profile: IntakeProfile;
+  /** Fields the text stated (or, for LTV / LTC, that were worked out from stated figures). */
+  found: IntakeField[];
+  /** How a worked-out value was reached, in plain words. */
+  notes: string[];
+};
+
+export function emptyIntake(): IntakeProfile {
+  return { program: null, loanAmountCents: null, propertyState: null, assetClass: null, ltvPct: null, ltcPct: null, dscr: null, debtYieldPct: null, lienPosition: null, requiresNonRecourse: null, targetCloseDays: null };
+}
+
+// ---------------------------------------------------------------------------
+// Ranges (shared by the rules, the AI read and the form)
+
+/** Loan amounts the assistant accepts: $50k to $2B, in cents. */
+export const LOAN_AMOUNT_RANGE_CENTS: readonly [number, number] = [5_000_000, 200_000_000_000];
+export const CLOSE_DAYS_RANGE: readonly [number, number] = [1, 730];
+/** Exclusive minimum 0, inclusive maximum. */
+export const PERCENT_MAX = { ltvPct: 100, ltcPct: 100, debtYieldPct: 50, dscr: 5 } as const;
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+export function validAmountCents(v: unknown): number | null {
+  if (!finite(v)) return null;
+  const c = Math.round(v);
+  return c >= LOAN_AMOUNT_RANGE_CENTS[0] && c <= LOAN_AMOUNT_RANGE_CENTS[1] ? c : null;
+}
+
+export function validRatio(field: keyof typeof PERCENT_MAX, v: unknown): number | null {
+  if (!finite(v)) return null;
+  return v > 0 && v <= PERCENT_MAX[field] ? round2(v) : null;
+}
+
+export function validCloseDays(v: unknown): number | null {
+  if (!finite(v)) return null;
+  const d = Math.round(v);
+  return d >= CLOSE_DAYS_RANGE[0] && d <= CLOSE_DAYS_RANGE[1] ? d : null;
+}
+
+export function validState(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim().toUpperCase();
+  return US_STATES.has(s) ? s : null;
+}
+
+const oneOf = <T extends string>(values: readonly T[], v: unknown): T | null => ((values as readonly unknown[]).includes(v) ? (v as T) : null);
+
+/** Keeps each field only when it is the right type and in range; everything else becomes null. */
+export function sanitizeIntake(raw: Partial<Record<IntakeField, unknown>>): IntakeProfile {
+  return {
+    program: oneOf(dealPrograms, raw.program),
+    loanAmountCents: validAmountCents(raw.loanAmountCents),
+    propertyState: validState(raw.propertyState),
+    assetClass: oneOf(assetClasses, raw.assetClass),
+    ltvPct: validRatio("ltvPct", raw.ltvPct),
+    ltcPct: validRatio("ltcPct", raw.ltcPct),
+    dscr: validRatio("dscr", raw.dscr),
+    debtYieldPct: validRatio("debtYieldPct", raw.debtYieldPct),
+    lienPosition: oneOf(lienPositions, raw.lienPosition),
+    requiresNonRecourse: typeof raw.requiresNonRecourse === "boolean" ? raw.requiresNonRecourse : null,
+    targetCloseDays: validCloseDays(raw.targetCloseDays),
+  };
+}
+
+/** Fields set (not null) in a profile, in INTAKE_FIELDS order. */
+export function setFields(p: IntakeProfile): IntakeField[] {
+  return INTAKE_FIELDS.filter((f) => p[f] !== null);
+}
+
+/**
+ * Lays `over` on `base`: every field `over` sets (not null) wins, the rest keep
+ * the base value. Used for AI-over-rules and for a follow-up over the current profile.
+ */
+export function mergeIntake(base: IntakeProfile, over: IntakeProfile): IntakeProfile {
+  const out = { ...base };
+  for (const f of INTAKE_FIELDS) if (over[f] !== null) (out as Record<IntakeField, unknown>)[f] = over[f];
+  return out;
+}
+
+/**
+ * The matcher's profile. null until a program is known: the matcher ranks
+ * within one program, and the assistant never picks one the description did not name.
+ * Unstated lien and recourse take the desk's usual defaults (first lien, recourse acceptable).
+ */
+export function toDealProfile(p: IntakeProfile): DealProfile | null {
+  if (!p.program) return null;
+  return {
+    dealId: null,
+    program: p.program,
+    loanAmountCents: p.loanAmountCents,
+    propertyState: p.propertyState,
+    assetClass: p.assetClass,
+    ltvPct: p.ltvPct,
+    ltcPct: p.ltcPct,
+    dscr: p.dscr,
+    debtYieldPct: p.debtYieldPct,
+    lienPosition: p.lienPosition ?? "first",
+    requiresNonRecourse: p.requiresNonRecourse ?? false,
+    targetCloseDays: p.targetCloseDays,
+    franchise: null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// States
+
+const STATE_NAMES: Readonly<Record<string, string>> = {
+  alabama: "AL",
+  alaska: "AK",
+  arizona: "AZ",
+  arkansas: "AR",
+  california: "CA",
+  colorado: "CO",
+  connecticut: "CT",
+  delaware: "DE",
+  "district of columbia": "DC",
+  florida: "FL",
+  georgia: "GA",
+  hawaii: "HI",
+  idaho: "ID",
+  illinois: "IL",
+  indiana: "IN",
+  iowa: "IA",
+  kansas: "KS",
+  kentucky: "KY",
+  louisiana: "LA",
+  maine: "ME",
+  maryland: "MD",
+  massachusetts: "MA",
+  michigan: "MI",
+  minnesota: "MN",
+  mississippi: "MS",
+  missouri: "MO",
+  montana: "MT",
+  nebraska: "NE",
+  nevada: "NV",
+  "new hampshire": "NH",
+  "new jersey": "NJ",
+  "new mexico": "NM",
+  "new york": "NY",
+  "north carolina": "NC",
+  "north dakota": "ND",
+  ohio: "OH",
+  oklahoma: "OK",
+  oregon: "OR",
+  pennsylvania: "PA",
+  "rhode island": "RI",
+  "south carolina": "SC",
+  "south dakota": "SD",
+  tennessee: "TN",
+  texas: "TX",
+  utah: "UT",
+  vermont: "VT",
+  virginia: "VA",
+  washington: "WA",
+  "west virginia": "WV",
+  wisconsin: "WI",
+  wyoming: "WY",
+  "puerto rico": "PR",
+  guam: "GU",
+  "virgin islands": "VI",
+};
+
+/** State options for a select, by name. */
+export const STATE_OPTIONS: readonly { value: string; label: string }[] = Object.entries(STATE_NAMES)
+  .map(([name, code]) => ({ value: code, label: name.replace(/\b[a-z]/g, (c) => c.toUpperCase()).replace(/\bOf\b/, "of") }))
+  .sort((a, b) => a.label.localeCompare(b.label));
+
+/**
+ * Major cities whose name points at one state. Names shared by well-known
+ * cities in several states (Portland, Columbus, Kansas City, Springfield,
+ * Richmond, Jacksonville …) are left out on purpose.
+ */
+const CITIES: Readonly<Record<string, string>> = {
+  phoenix: "AZ",
+  scottsdale: "AZ",
+  tucson: "AZ",
+  tempe: "AZ",
+  "los angeles": "CA",
+  "san francisco": "CA",
+  "san diego": "CA",
+  "san jose": "CA",
+  sacramento: "CA",
+  oakland: "CA",
+  fresno: "CA",
+  "long beach": "CA",
+  irvine: "CA",
+  bakersfield: "CA",
+  "palm springs": "CA",
+  "santa monica": "CA",
+  houston: "TX",
+  dallas: "TX",
+  austin: "TX",
+  "san antonio": "TX",
+  "fort worth": "TX",
+  "el paso": "TX",
+  denver: "CO",
+  seattle: "WA",
+  spokane: "WA",
+  tacoma: "WA",
+  chicago: "IL",
+  atlanta: "GA",
+  miami: "FL",
+  orlando: "FL",
+  tampa: "FL",
+  "fort lauderdale": "FL",
+  "boca raton": "FL",
+  nashville: "TN",
+  memphis: "TN",
+  knoxville: "TN",
+  charlotte: "NC",
+  raleigh: "NC",
+  "las vegas": "NV",
+  reno: "NV",
+  "salt lake city": "UT",
+  boise: "ID",
+  minneapolis: "MN",
+  detroit: "MI",
+  boston: "MA",
+  philadelphia: "PA",
+  pittsburgh: "PA",
+  baltimore: "MD",
+  "new orleans": "LA",
+  "oklahoma city": "OK",
+  tulsa: "OK",
+  albuquerque: "NM",
+  omaha: "NE",
+  milwaukee: "WI",
+  indianapolis: "IN",
+  cleveland: "OH",
+  cincinnati: "OH",
+  "st. louis": "MO",
+  "st louis": "MO",
+  "saint louis": "MO",
+  "new york city": "NY",
+  nyc: "NY",
+  brooklyn: "NY",
+  honolulu: "HI",
+  anchorage: "AK",
+  "des moines": "IA",
+  "little rock": "AR",
+  hartford: "CT",
+  providence: "RI",
+  "jersey city": "NJ",
+  "sioux falls": "SD",
+};
+
+/** Two-letter codes that are also ordinary words or abbreviations ("IN", "OR", "OK", "LA", "VA loan", "AL/MC"): only read after a comma or "in". */
+const AMBIGUOUS_CODES = new Set(["IN", "OR", "OK", "HI", "ME", "LA", "AL", "ID", "DE", "CO", "PA", "MA", "MD", "MS", "MT", "NE", "AR", "VA", "PR", "GU", "VI", "SD"]);
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const alternation = (words: readonly string[]) => [...words].sort((a, b) => b.length - a.length).map(escapeRe).join("|");
+const STATE_NAME_RE = new RegExp(`\\b(${alternation(Object.keys(STATE_NAMES))})\\b`, "gi");
+const CITY_RE = new RegExp(`(?<![\\w.])(${alternation(Object.keys(CITIES))})(?![\\w])`, "gi");
+
+function findState(text: string): string | null {
+  // "Washington, DC" is DC; "Kansas City" names no single state.
+  const t = text.replace(/\bwashington,?\s*d\.?\s?c\.?(?![a-z])/gi, " District of Columbia ").replace(/\bkansas city\b/gi, " ");
+  const explicit: { at: number; code: string }[] = [];
+  for (const m of t.matchAll(STATE_NAME_RE)) explicit.push({ at: m.index, code: STATE_NAMES[m[1]!.toLowerCase()]! });
+  for (const m of t.matchAll(/\b([A-Z]{2})\b/g)) {
+    const code = m[1]!;
+    if (!US_STATES.has(code)) continue;
+    if (AMBIGUOUS_CODES.has(code) && !/(?:,\s*|\bin\s+)$/i.test(t.slice(Math.max(0, m.index - 6), m.index))) continue;
+    explicit.push({ at: m.index, code });
+  }
+  if (explicit.length) return explicit.sort((a, b) => a.at - b.at)[0]!.code;
+  for (const m of t.matchAll(CITY_RE)) return CITIES[m[1]!.toLowerCase()] ?? null;
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Programs and asset classes
+
+/** First match wins: the more specific loan types come before the general ones. */
+const PROGRAM_RULES: readonly { program: DealProgram; re: RegExp }[] = [
+  { program: "PIP_BRIDGE", re: /\bpip\b|property improvement plan/i },
+  { program: "PRIVATE_BRIDGE", re: /\bbridge[- ]to[- ](?:hud|agency|perm\w*|fannie|freddie)\b/i },
+  { program: "HUD_232", re: /\b(?:hud|fha|lean)[\s-]*(?:section[\s-]*)?232\b|\bsection[\s-]*232\b|\b232\s*\/\s*223\s*\(?f\)?/i },
+  { program: "HUD_MULTIFAMILY", re: /\b221\s*\(?d\)?\s*\(?4\)?|\b223\s*\(?a\)?\s*\(?7\)?|\b223\s*\(?f\)?|\b(?:hud|fha)\s+multi[- ]?family\b/i },
+  { program: "SBA_504", re: /\bsba[\s-]*504\b|\b504\s+(?:loan|program)\b/i },
+  { program: "SBA_7A", re: /\bsba[\s-]*7\s*\(?a\)?(?![\w])|\b7\s*\(a\)|\b7a\s+loan\b/i },
+  { program: "HOTEL_CMBS", re: /\bcmbs\b|\bconduit\b/i },
+  { program: "AGENCY", re: /\bagency\b|\bfannie\b|\bfreddie\b|\bfnma\b|\bfhlmc\b|\bdus\b|\boptigo\b/i },
+  { program: "HARD_MONEY", re: /\bhard[- ]money\b|\bprivate[- ]money\b|\bfix[- ]?(?:and|&|n)[- ]?flip\b/i },
+  { program: "CONSTRUCTION", re: /\bconstruction\b|\bground[- ]up\b|\bnew[- ]build\b|\bdevelopment loan\b/i },
+  { program: "PRIVATE_BRIDGE", re: /\bbridge\b/i },
+  { program: "BANK_LIFE_CO", re: /\blife[- ](?:co|cos|company|companies|insurance)\b|\binsurance company\b|\bbank\b|\bcredit union\b/i },
+];
+
+const SENIOR_RE = /\bskilled nursing\b|\bsnf\b|\bnursing (?:home|facility)\b|\bassisted[- ]living\b|\bmemory[- ]care\b|\bsenior(?:s)? (?:living|housing)\b|\bindependent living\b|\bccrc\b|\bal\s*\/\s*mc\b/i;
+
+/** First match wins, in this order. */
+const ASSET_RULES: readonly { asset: AssetClass; re: RegExp }[] = [
+  { asset: "SENIOR_LIVING", re: new RegExp(`${SENIOR_RE.source}|\\b(?:hud|fha|lean)[\\s-]*(?:section[\\s-]*)?232\\b`, "i") },
+  { asset: "HOSPITALITY", re: /\bhotels?\b|\bmotels?\b|\bhospitality\b|\bresorts?\b|\bpip\b|\b\d+[- ]keys?\b/i },
+  { asset: "MULTIFAMILY", re: /\bmulti[- ]?family\b|\bapartments?\b|\bstudent housing\b|\baffordable housing\b|\bmf\b/i },
+  { asset: "COMMERCIAL", re: /\boffice\b|\bretail\b|\bindustrial\b|\bwarehouse\b|\bself[- ]storage\b|\bmixed[- ]use\b|\bshopping (?:center|plaza)\b|\bstrip (?:center|mall)\b|\bflex\b|\bnet[- ]lease\b|\bnnn\b|\bmedical office\b|\bcommercial (?:building|property)\b/i },
+];
+
+function findProgram(text: string): DealProgram | null {
+  for (const r of PROGRAM_RULES) {
+    if (!r.re.test(text)) continue;
+    // 223(f) also refinances care facilities (232/223(f)); 221(d)(4) and 223(a)(7) stay multifamily.
+    if (r.program === "HUD_MULTIFAMILY" && SENIOR_RE.test(text) && !/\b221\s*\(?d\)?|\bmulti[- ]?family\b/i.test(text)) return "HUD_232";
+    return r.program;
+  }
+  // Plain "HUD" or "FHA": senior housing under 232, otherwise the multifamily programs.
+  if (/\b(?:hud|fha)\b/i.test(text)) return SENIOR_RE.test(text) ? "HUD_232" : "HUD_MULTIFAMILY";
+  // Skilled nursing and assisted living with no loan type named read as HUD 232.
+  if (SENIOR_RE.test(text)) return "HUD_232";
+  return null;
+}
+
+function findAsset(text: string): AssetClass | null {
+  for (const r of ASSET_RULES) if (r.re.test(text)) return r.asset;
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Money
+
+type Role = "loan" | "value" | "price" | "cost" | "other" | "unknown";
+type Mention = { start: number; end: number; dollars: number; role: Role };
+
+const SCALES: Readonly<Record<string, number>> = { k: 1e3, thousand: 1e3, m: 1e6, mm: 1e6, mil: 1e6, million: 1e6, b: 1e9, bn: 1e9, billion: 1e9 };
+
+// $4.2M, 4.2 million, $850k, 4,200,000, 3.5mm. Not percentages, multiples, unit counts, areas or durations.
+const MONEY_RE =
+  /(\$\s?)?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s?(mm|million|mil|m|k|thousand|bn|billion|b)\b)?(?![\d%.,]\d|[\d%]|\s?(?:x\b|%|percent|\/|per\b|psf|sf\b|sq|square|feet|ft\b|acres?\b|units?\b|keys?\b|beds?\b|rooms?\b|days?\b|weeks?\b|months?\b|years?\b|yrs?\b|-?\s?(?:unit|key|bed|room|day|week|month|year|story|storey)))/gi;
+
+const CUES: readonly { role: Exclude<Role, "unknown">; re: RegExp }[] = [
+  { role: "loan", re: /\b(?:loan|loans|borrow\w*|financ\w*|refi\w*|mortgage|debt|request\w*|need\w*|seek\w*|looking for|asking for|bridge|hard money|agency|fannie|freddie|hud|sba|cmbs|lien|note|proceeds)\b/gi },
+  // "value-add" describes the business plan, not a valuation.
+  { role: "value", re: /\b(?:valu(?:e|ed|es|ation)\b(?![- ]add)|worth\b|apprais\w*|as[- ]is\b|arv\b)/gi },
+  { role: "price", re: /\b(?:purchas\w*|price|buy\w*|bought|acquir\w*|acquisition|sale|sold|contract)\b/gi },
+  { role: "cost", re: /\b(?:cost|costs|budget|total project|all[- ]in)\b/gi },
+  // Income, equity and reserves are dollar figures too, but never the loan.
+  { role: "other", re: /\b(?:noi|net operating income|income|revenue|rents?|cash flow|ebitda|equity|down payment|reserves?)\b/gi },
+];
+
+/** A clause stops at punctuation or a joining word, so "loan of $4.2M and a value of $6M" splits in two. */
+const CLAUSE_BREAK = /[,;:()\n]|\.\s|\s[-–]\s|\b(?:and|with|plus|but)\b/gi;
+
+function roleOf(before: string, after: string): Role {
+  const lastBreak = [...before.matchAll(CLAUSE_BREAK)].at(-1);
+  const b = lastBreak ? before.slice(lastBreak.index + lastBreak[0].length) : before;
+  const firstBreak = after.search(CLAUSE_BREAK);
+  const a = (firstBreak >= 0 ? after.slice(0, firstBreak) : after).slice(0, 40);
+  let best: { role: Role; distance: number } = { role: "unknown", distance: Infinity };
+  for (const cue of CUES) {
+    const lastBefore = [...b.matchAll(cue.re)].at(-1);
+    if (lastBefore) {
+      const d = b.length - (lastBefore.index + lastBefore[0].length);
+      if (d < best.distance) best = { role: cue.role, distance: d };
+    }
+    const firstAfter = [...a.matchAll(cue.re)][0];
+    if (firstAfter && firstAfter.index < best.distance) best = { role: cue.role, distance: firstAfter.index };
+  }
+  return best.role;
+}
+
+function moneyMentions(text: string): Mention[] {
+  const raw: { start: number; end: number; dollars: number }[] = [];
+  for (const m of text.matchAll(MONEY_RE)) {
+    const dollar = Boolean(m[1]);
+    const unit = m[3]?.toLowerCase();
+    const grouped = m[2]!.includes(",");
+    const n = Number(m[2]!.replace(/,/g, "")) * (unit ? SCALES[unit]! : 1);
+    // A bare number counts only when it is plainly a dollar figure (100,000 and up).
+    if (!dollar && !unit && !grouped && n < 100_000) continue;
+    if (!Number.isFinite(n) || n <= 0) continue;
+    raw.push({ start: m.index, end: m.index + m[0].length, dollars: n });
+  }
+  return raw.map((r, i) => {
+    const prevEnd = i > 0 ? raw[i - 1]!.end : 0;
+    const nextStart = i + 1 < raw.length ? raw[i + 1]!.start : text.length;
+    return { ...r, role: roleOf(text.slice(prevEnd, r.start), text.slice(r.end, nextStart)) };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Ratios, lien, recourse and timing
+
+const NUM = String.raw`(\d{1,3}(?:\.\d{1,2})?)`;
+const PCT_SUFFIX = String.raw`\s?(?:%|percent|pct)?`;
+const LEAD = String.raw`\s*(?:ratio\s*)?(?:of|at|is|=|:|to|around|about|approx\.?|~|up to|max(?:imum)?|under|below)?\s*`;
+
+function ratio(text: string, names: string): number | null {
+  const after = new RegExp(String.raw`(?<![\d.])${NUM}(\s?(?:%|percent|pct))?\s*(?:max(?:imum)?\s+)?(?:${names})\b`, "i").exec(text);
+  // "1.25 LTV" with no percent sign is a stray coverage figure, not a leverage ratio.
+  if (after && (after[2] || Number(after[1]) >= 5)) return Number(after[1]);
+  const before = new RegExp(String.raw`\b(?:${names})\b${LEAD}${NUM}(?![\d.]*\s?x\b)${PCT_SUFFIX}`, "i").exec(text);
+  return before ? Number(before[1]) : null;
+}
+
+function findDscr(text: string): number | null {
+  const names = String.raw`dscr|dsc|debt service coverage(?: ratio)?|coverage`;
+  const after = new RegExp(String.raw`(?<![\d.])(\d(?:\.\d{1,3})?)\s?x?\s*(?:${names})\b`, "i").exec(text);
+  if (after) return Number(after[1]);
+  const before = new RegExp(String.raw`\b(?:${names})\b${LEAD}(\d(?:\.\d{1,3})?)(?![\d.])\s?x?`, "i").exec(text);
+  if (before) return Number(before[1]);
+  // A bare "1.25x" is a coverage ratio in a loan description.
+  const bare = /(?<![\d.])(\d\.\d{1,3})\s?x\b/i.exec(text);
+  return bare ? Number(bare[1]) : null;
+}
+
+function findLien(text: string): LienPosition | null {
+  if (/\b(?:second|2nd|junior)[- ](?:lien|position|mortgage|trust deed|td)\b/i.test(text)) return "second";
+  if (/\b(?:first|1st|senior)[- ](?:lien|position|mortgage|trust deed|td)\b/i.test(text)) return "first";
+  return null;
+}
+
+function findRecourse(text: string): boolean | null {
+  if (/\bnon[- ]?recourse\b|\bno recourse\b|\bwithout recourse\b/i.test(text)) return true;
+  if (/\b(?:full|partial)[- ]recourse\b|\brecourse (?:is )?(?:fine|ok(?:ay)?|acceptable)\b|\bwill (?:sign a |personally )?guarantee\b/i.test(text)) return false;
+  return null;
+}
+
+const NUMBER_WORDS: Readonly<Record<string, number>> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, fourteen: 14, fifteen: 15, twenty: 20, thirty: 30, "forty-five": 45, "forty five": 45, sixty: 60, ninety: 90 };
+const NUMBER_WORD_RE = new RegExp(`\\b(${alternation(Object.keys(NUMBER_WORDS))})\\b`, "gi");
+const UNIT_DAYS = (unit: string) => (/^w/i.test(unit) ? 7 : /^mo/i.test(unit) ? 30 : 1);
+
+function findCloseDays(text: string): number | null {
+  const t = text.replace(NUMBER_WORD_RE, (w) => String(NUMBER_WORDS[w.toLowerCase()]));
+  const unit = String.raw`(days?|weeks?|wks?|months?|mos?)\b`;
+  const cue = String.raw`\b(?:clos(?:e|es|ed|ing)|fund(?:s|ed|ing)?)\b`;
+  const after = new RegExp(String.raw`${cue}[^.;\d$%]{0,30}?(\d{1,3})\s*-?\s*(?:business |calendar )?${unit}`, "i").exec(t);
+  if (after) return Number(after[1]) * UNIT_DAYS(after[2]!);
+  const before = new RegExp(String.raw`(?<![\d.])(\d{1,3})\s*-?\s*${unit}[^.;\d]{0,12}${cue}`, "i").exec(t);
+  return before ? Number(before[1]) * UNIT_DAYS(before[2]!) : null;
+}
+
+// ---------------------------------------------------------------------------
+
+const usd = (dollars: number) => `$${Math.round(dollars).toLocaleString("en-US")}`;
+
+/**
+ * Reads a plain-English loan description into the matcher's fields.
+ * Pure: no network, no clock, no randomness.
+ */
+export function parseLoanDescription(input: string): IntakeParse {
+  // One line, plain quotes and dashes, so the patterns see one spelling.
+  const text = input
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[‐-―−]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+  const notes: string[] = [];
+  const raw: Partial<Record<IntakeField, unknown>> = {};
+
+  const mentions = moneyMentions(text);
+  const pick = (role: Role) => mentions.find((m) => m.role === role) ?? null;
+  // The loan amount wins over a purchase price or value; an amount with no cue at all is read as the loan.
+  const loan = pick("loan") ?? pick("unknown");
+  const value = pick("value") ?? pick("price");
+  const cost = pick("cost");
+  if (loan) raw.loanAmountCents = Math.round(loan.dollars * 100);
+
+  raw.ltvPct = ratio(text, String.raw`ltv|loan[- ]to[- ]value`);
+  raw.ltcPct = ratio(text, String.raw`ltc|loan[- ]to[- ]cost`);
+  raw.debtYieldPct = ratio(text, String.raw`debt yield|dy`);
+  raw.dscr = findDscr(text);
+
+  const amountOk = validAmountCents(raw.loanAmountCents) !== null;
+  if (raw.ltvPct === null && amountOk && loan && value && value !== loan) {
+    const ltv = round2((loan.dollars / value.dollars) * 100);
+    if (validRatio("ltvPct", ltv) !== null) {
+      raw.ltvPct = ltv;
+      notes.push(`LTV ${ltv}% is the ${usd(loan.dollars)} loan ÷ the ${usd(value.dollars)} ${value.role === "price" ? "purchase price" : "value"}.`);
+    }
+  }
+  if (raw.ltcPct === null && amountOk && loan && cost && cost !== loan) {
+    const ltc = round2((loan.dollars / cost.dollars) * 100);
+    if (validRatio("ltcPct", ltc) !== null) {
+      raw.ltcPct = ltc;
+      notes.push(`LTC ${ltc}% is the ${usd(loan.dollars)} loan ÷ the ${usd(cost.dollars)} cost.`);
+    }
+  }
+
+  raw.program = findProgram(text);
+  raw.assetClass = findAsset(text);
+  raw.propertyState = findState(text);
+  raw.lienPosition = findLien(text);
+  raw.requiresNonRecourse = findRecourse(text);
+  raw.targetCloseDays = findCloseDays(text);
+
+  const profile = sanitizeIntake(raw);
+  return { profile, found: setFields(profile), notes };
+}
