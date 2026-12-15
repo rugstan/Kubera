@@ -1,5 +1,6 @@
 import "server-only";
 import type { StaffContext } from "@/lib/auth/dal";
+import { chunk } from "@/lib/supabase/batch";
 import { DOCUMENT_BUCKET, supabaseAdmin } from "@/lib/supabase/server";
 import { DEMO_DOCUMENTS } from "./demo";
 import { SIGNED_URL_TTL_SECONDS, scanStatusOf, type StaffDocument } from "./model";
@@ -64,9 +65,11 @@ export async function listDocuments(ctx: StaffContext, filter: DocumentFilter = 
 
   const byLead = new Map<string, { id: string; name: string }>();
   for (const d of dealsById.values()) if (d.lead_id) byLead.set(d.lead_id, d);
+  // Up to 500 lead ids: sent in chunks so the request URL stays short (lib/supabase/batch.ts).
   const missing = [...new Set(rows.map((r) => r.lead_id))].filter((id) => !byLead.has(id));
-  if (missing.length > 0) {
-    const { data: deals } = await db.from("deals").select("id, name, lead_id").in("lead_id", missing);
+  for (const part of chunk(missing)) {
+    const { data: deals, error: dealsError } = await db.from("deals").select("id, name, lead_id").in("lead_id", part);
+    if (dealsError) throw new Error(`deal lookup failed: ${dealsError.message}`);
     for (const d of (deals ?? []) as { id: string; name: string; lead_id: string }[]) byLead.set(d.lead_id, d);
   }
   return rows.map((r) => toDocument(r, byLead.get(r.lead_id)));

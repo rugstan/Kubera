@@ -2,6 +2,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { StaffContext } from "@/lib/auth/dal";
 import { getApprovalService } from "@/lib/approvals/server";
+import { chunk } from "@/lib/supabase/batch";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { DEMO_PIPELINE } from "./demo";
 import type { MldsStatus, PipelineRow } from "./model";
@@ -54,16 +55,20 @@ async function pendingByDeal(): Promise<Map<string, number>> {
   return counts;
 }
 
-async function mldsByDeal(admin: SupabaseClient | null, ids: string[]): Promise<Map<string, MldsStatus>> {
+/** MLDS state per deal. Ids go in chunks so the request URL stays short (lib/supabase/batch.ts). */
+export async function mldsByDeal(admin: SupabaseClient | null, ids: string[]): Promise<Map<string, MldsStatus>> {
   const out = new Map<string, MldsStatus>();
   if (!admin || ids.length === 0) return out;
-  const { data, error } = await admin.from("deal_disclosure_status").select("deal_id, mlds_status").in("deal_id", ids);
-  if (error) {
-    console.error("[pipeline] MLDS status lookup failed:", error.message);
-    return out;
-  }
-  for (const r of (data ?? []) as { deal_id: string | null; mlds_status: string | null }[]) {
-    if (r.deal_id && r.mlds_status && MLDS.has(r.mlds_status)) out.set(r.deal_id, r.mlds_status as MldsStatus);
+  for (const part of chunk(ids)) {
+    const { data, error } = await admin.from("deal_disclosure_status").select("deal_id, mlds_status").in("deal_id", part);
+    if (error) {
+      // The column shows nothing rather than a partial picture.
+      console.error("[pipeline] MLDS status lookup failed:", error.message);
+      return new Map();
+    }
+    for (const r of (data ?? []) as { deal_id: string | null; mlds_status: string | null }[]) {
+      if (r.deal_id && r.mlds_status && MLDS.has(r.mlds_status)) out.set(r.deal_id, r.mlds_status as MldsStatus);
+    }
   }
   return out;
 }
