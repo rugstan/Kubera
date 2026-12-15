@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { DEMO_TOTP_SECRET } from "../lib/auth/demo";
+import { DEMO_PASSWORD, DEMO_TOTP_SECRET } from "../lib/auth/demo";
 import { totp } from "../lib/auth/totp";
 import { gotoHydrated } from "./helpers";
 
@@ -116,15 +116,12 @@ test.describe("/api/ask for signed-in staff", () => {
 
     await page.goto("/pipeline");
     await expect(page).toHaveURL(/\/login\?next=/);
-    await page.getByLabel("Work email").fill("broker@corin.test");
-    await page.getByRole("button", { name: "Email me a code" }).click();
-    await expect(page).toHaveURL(/\/login\/verify$/);
-    const code = (await page.getByTestId("fake-code").textContent())?.trim() ?? "";
-    await page.getByLabel("6-digit code").fill(code);
+    await page.getByLabel("Username or email").fill("broker@corin.test");
+    await page.getByLabel("Password", { exact: true }).fill(DEMO_PASSWORD);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(/\/mfa\?next=/);
 
-    // Email code alone is not enough: the session is not yet two-step verified.
+    // A password alone is not enough: the session is not yet two-step verified.
     expect((await page.request.get("/api/ask")).status()).toBe(403);
 
     await page.getByLabel("Authenticator code").fill(totp(DEMO_TOTP_SECRET));

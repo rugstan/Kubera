@@ -9,7 +9,7 @@ import type { Profile, Role } from "./types";
 
 export const DEMO_TOTP_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
-/** Every demo account's password (it passes lib/auth/password-policy.ts). */
+/** Every demo account's password (it passes lib/auth/password-policy.ts). scripts/axe.ts keeps a copy, as it does of the TOTP secret. */
 export const DEMO_PASSWORD = "harbor-lantern-demo-2026";
 
 /**
