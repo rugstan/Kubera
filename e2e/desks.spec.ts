@@ -462,12 +462,13 @@ test("a revealed account number masks itself after 30 seconds, and focus on Hide
 
 test("a broker filters the lender panel by loan type, and the filtered view is a shareable URL", async ({ page }) => {
   await signIn(page, "/lenders");
-  // The way to add a lender is at the top of the page, not only under the long table.
+  // The way to add a lender is at the top of the list (and in the Lenders sub-nav), and opens its own page.
   const addLender = page.getByRole("link", { name: "Add a lender", exact: true });
-  await expect(addLender).toBeVisible();
-  await addLender.click();
-  await expect(page).toHaveURL(/#add-lender$/);
-  await expect(section(page, "Add a lender").getByRole("textbox", { name: /^Name/ })).toBeInViewport();
+  await expect(page.getByRole("navigation", { name: "Lenders" }).getByRole("link", { name: "Add a lender" })).toHaveAttribute("href", "/lenders/new");
+  await expect(addLender).toHaveCount(2);
+  await addLender.last().click();
+  await expect(page).toHaveURL(`${base}/lenders/new`);
+  await expect(page.getByRole("form", { name: "Add a lender" }).getByRole("textbox", { name: /^Name/ })).toBeInViewport();
   await page.goto(`${base}/lenders`);
   const panel = section(page, "Panel");
   const chips = panel.getByRole("group", { name: "Loan type" });

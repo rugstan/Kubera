@@ -255,9 +255,13 @@ export class SupabaseDealDeskStore implements DealDeskStore {
     return lenderFromRow(data as Row, []);
   }
 
-  async updateLender(id: string, patch: Partial<NewLender>, actor: string): Promise<LenderPanelEntry> {
-    const { data, error } = await this.db.from("lender_panel").update({ ...toRow(lenderWritable(patch)), updated_by: actor }).eq("id", id).select().maybeSingle();
+  async updateLender(id: string, patch: Partial<NewLender>, actor: string, _now?: Date, opts: { expectedUpdatedAt?: string } = {}): Promise<LenderPanelEntry> {
+    let q = this.db.from("lender_panel").update({ ...toRow(lenderWritable(patch)), updated_by: actor }).eq("id", id);
+    // The row's own updated_at (touched by lender_panel_touch), so the check and the write are one statement.
+    if (opts.expectedUpdatedAt !== undefined) q = q.eq("updated_at", opts.expectedUpdatedAt);
+    const { data, error } = await q.select().maybeSingle();
     fail(error, "update lender_panel");
+    if (!data && opts.expectedUpdatedAt !== undefined) throw new ConcurrentUpdateError("Lender");
     if (!data) throw new GuardError(`lender_panel ${id} not found`);
     return lenderFromRow(data as Row, await this.activeContactsOf(id));
   }

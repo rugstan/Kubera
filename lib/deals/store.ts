@@ -123,7 +123,12 @@ export interface DealDeskStore {
   /** The lender with exactly this name (the lowest id if several share it), or null. */
   getLenderByName(name: string): Promise<LenderPanelEntry | null>;
   insertLender(input: NewLender, actor: string, now: Date): Promise<LenderPanelEntry>;
-  updateLender(id: string, patch: Partial<NewLender>, actor: string, now: Date): Promise<LenderPanelEntry>;
+  /**
+   * With `expectedUpdatedAt`, writes only while the row's updatedAt is still that
+   * value (ConcurrentUpdateError otherwise): the lending-profile form's guard, since
+   * lender_panel has no version column for those fields.
+   */
+  updateLender(id: string, patch: Partial<NewLender>, actor: string, now: Date, opts?: { expectedUpdatedAt?: string }): Promise<LenderPanelEntry>;
 
   // Lender contact info (lender_panel columns; bumps contact_info_version)
   updateLenderContactInfo(id: string, expectedVersion: number, patch: Partial<LenderContactInfo>, actor: string, now: Date): Promise<LenderPanelEntry>;
@@ -373,7 +378,8 @@ export class MemoryDealDeskStore implements DealDeskStore {
     return this.withContacts(row);
   }
 
-  async updateLender(id: string, patch: Partial<NewLender>, actor: string, now: Date): Promise<LenderPanelEntry> {
+  async updateLender(id: string, patch: Partial<NewLender>, actor: string, now: Date, opts: { expectedUpdatedAt?: string } = {}): Promise<LenderPanelEntry> {
+    if (opts.expectedUpdatedAt !== undefined && this.lenders.get(id)?.updatedAt !== opts.expectedUpdatedAt) throw new ConcurrentUpdateError("Lender");
     const next = lenderWritable(patch);
     if (next.loanTypes) next.loanTypes = sortLoanTypes(next.loanTypes);
     return this.withContacts(this.patchRow("lender_panel", this.lenders, id, { ...next, updatedBy: actor } as Partial<LenderRow>, actor, now));

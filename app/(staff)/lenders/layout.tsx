@@ -10,6 +10,7 @@ const NAV = [
   { href: "/lenders", label: "Lenders" },
   { href: "/lenders/review", label: "Box review" },
   { href: "/lenders/match", label: "Match a deal" },
+  { href: "/lenders/new", label: "Add a lender" },
 ];
 
 // Renders inside the (staff) layout, which owns <main> and the authenticated shell.

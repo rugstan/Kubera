@@ -20,13 +20,15 @@ import {
   lenderAction,
   lenderContactOpAction,
   saveLenderContactInfoAction,
+  saveLenderProfileAction,
   saveLenderLoanTypesAction,
   updateLenderAccountAction,
   updateLenderContactAction,
 } from "@/app/(staff)/deals/actions";
-import { Badge, Check, Field, Flash, Loading, LoanTypeBadges, LoanTypeFieldset, NotConfigured, Section, Select, SignInRequired, Submit, Table, TextArea, when } from "@/app/(staff)/deals/ui";
+import { Badge, Check, Field, Flash, Loading, LoanTypeBadges, LoanTypeFieldset, NotConfigured, Section, Select, SignInRequired, Submit, Table, TextArea, money, when } from "@/app/(staff)/deals/ui";
 import { GoLiveChecklist } from "../_components/GoLiveChecklist";
 import { LenderBoxes } from "../_components/LenderBoxes";
+import { LenderProfileFields } from "../_components/LenderProfileForm";
 import { DirectoryForm } from "./DirectoryForm";
 import { RevealAccount } from "./RevealAccount";
 
@@ -40,6 +42,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The page's sections, in order: the "On this page" links. */
 const JUMP = [
   { href: "#go-live", label: "Go-live checklist" },
+  { href: "#profile", label: "Lending profile" },
   { href: "#loan-types", label: "Loan types" },
   { href: "#credit-boxes", label: "Credit boxes" },
   { href: "#contact-info", label: "Contact info" },
@@ -120,6 +123,12 @@ function Detail({ term, children, className }: { term: string; children: React.R
 }
 
 const none = <span className="text-titanium">Not on file</span>;
+
+function feeSplit(l: LenderPanelEntry): string {
+  if (l.feeSplitKind === "none") return "None";
+  if (l.feeSplitKind === "flat") return money(l.feeSplitValue);
+  return `${l.feeSplitValue}% of ${l.feeSplitKind === "percent_of_loan" ? "loan" : "lender fee"}`;
+}
 
 function address(l: LenderPanelEntry): string | null {
   const cityLine = [l.city, [l.addressState, l.postalCode].filter(Boolean).join(" ")].filter(Boolean).join(", ");
@@ -240,7 +249,48 @@ async function LenderData({ params, searchParams }: { params: Params; searchPara
 
       <GoLiveChecklist items={goLive} matching={boxes !== null} />
 
-      <Section description="How the lender list filters this lender. Deal programs, below, still drive matching and stage templates." id="loan-types" title="Loan types">
+      <Section
+        description="The firm-wide envelope: box approval checks the programs, and the submission fit checks the size, states and asset types. Each credit box below holds one desk's exact terms."
+        id="profile"
+        title="Lending profile"
+      >
+        <dl className="grid gap-4 sm:grid-cols-2">
+          <Detail term="Lender category">{lender.category.replace(/_/g, " ").toLowerCase()}</Detail>
+          <Detail term="Category evidence">{lender.categoryEvidenceRef ?? none}</Detail>
+          <Detail className="sm:col-span-2" term="Deal programs">
+            {lender.programs.map((p) => DEAL_PROGRAM_LABELS[p]).join(", ") || none}
+          </Detail>
+          <Detail term="Loan size">{lender.minLoanCents === null && lender.maxLoanCents === null ? "Any size" : `${money(lender.minLoanCents)} – ${money(lender.maxLoanCents)}`}</Detail>
+          <Detail term="States">{lender.states.length ? lender.states.join(", ") : "Nationwide"}</Detail>
+          <Detail term="Asset types">{lender.assetTypes.length ? lender.assetTypes.join(", ") : none}</Detail>
+          <Detail term="Broker-friendly">{lender.brokerFriendly ? "Yes" : "No"}</Detail>
+          <Detail term="Fee split">{feeSplit(lender)}</Detail>
+          <Detail term="Fee / correspondent agreement">{lender.feeAgreementRef ?? none}</Detail>
+          <Detail className="sm:col-span-2" term="Appetite notes">
+            {lender.appetiteNotes ? <span className="whitespace-pre-wrap">{lender.appetiteNotes}</span> : none}
+          </Detail>
+          <Detail term="Appetite and split verified">{lender.verifiedAt ? `${when(lender.verifiedAt)} by ${lender.verifiedBy ?? "staff"}` : "Never"}</Detail>
+        </dl>
+        {write ? (
+          <details className="mt-4">
+            <summary className="cursor-pointer text-sm font-medium text-accent">Edit lending profile</summary>
+            <DirectoryForm action={saveLenderProfileAction} className="mt-3 grid gap-4 sm:grid-cols-2" label="Edit lending profile">
+              <input name="lenderId" type="hidden" value={lender.id} />
+              {/* Refused if anyone changed the lender after this page was rendered. */}
+              <input name="updatedAt" type="hidden" value={lender.updatedAt} />
+              <LenderProfileFields prefix="lp" values={lender} />
+              <div className="sm:col-span-2">
+                <Check label="Appetite and fee split verified with the lender today" name="verifiedNow" />
+              </div>
+              <div className="sm:col-span-2">
+                <Submit>Save lending profile</Submit>
+              </div>
+            </DirectoryForm>
+          </details>
+        ) : null}
+      </Section>
+
+      <Section description="How the lender list filters this lender. Deal programs, in the lending profile, still drive matching and stage templates." id="loan-types" title="Loan types">
         <LoanTypeBadges empty="No loan types yet." types={lender.loanTypes} />
         <p className="mt-3 text-sm text-titanium">Deal programs: {lender.programs.map((p) => DEAL_PROGRAM_LABELS[p]).join(", ") || "none"}.</p>
         {differs ? (

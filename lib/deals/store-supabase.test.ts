@@ -99,3 +99,17 @@ describe("SupabaseDealDeskStore.getLenderByName", () => {
     expect(await store.getLenderByName("No Such Lender")).toBeNull();
   });
 });
+
+describe("SupabaseDealDeskStore.updateLender with expectedUpdatedAt", () => {
+  it("adds the updated_at condition to the update and reports a missed row as a concurrent change", async () => {
+    const stamp = "2026-12-01T10:00:00.123456+00:00";
+    const { db, calls } = fakeDb({ lender_panel: [lenderRow(3, { updated_at: stamp })], lender_contacts: [] });
+    const store = new SupabaseDealDeskStore(db);
+    expect(await store.updateLender(id(3), { appetiteNotes: "x" }, "broker:ana", new Date(), { expectedUpdatedAt: stamp })).toMatchObject({ id: id(3) });
+    expect(calls[0]!.ops).toEqual(expect.arrayContaining([["eq", ["id", id(3)]], ["eq", ["updated_at", stamp]]]));
+    await expect(store.updateLender(id(3), { appetiteNotes: "y" }, "broker:ana", new Date(), { expectedUpdatedAt: "2026-11-01T00:00:00+00:00" })).rejects.toThrow(/modified concurrently/);
+    // Without the option: no condition, and a missing row is "not found".
+    await expect(store.updateLender(id(4), { appetiteNotes: "z" }, "broker:ana", new Date())).rejects.toThrow(/not found/);
+    expect(calls.at(-1)!.ops.filter(([op]) => op === "eq")).toEqual([["eq", ["id", id(4)]]]);
+  });
+});

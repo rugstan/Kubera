@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 import { lenderRuntime } from "@/lib/agents/lenders/runtime";
-import { lenderCategories } from "@/lib/compliance/schemas";
 import { maskedNumber } from "@/lib/deals/lender-accounts";
 import { formatPhone, telHref } from "@/lib/deals/lender-contacts";
 import { boxCountLabel, boxCountsByLender } from "@/lib/deals/lender-hub";
@@ -10,9 +9,9 @@ import { appliedFilters, caStatus, emptyStateSuggestions, lenderListHref, lender
 import { LENDER_STALE_AFTER_DAYS, lenderStaleness } from "@/lib/deals/lenders";
 import { currentStaff, dealDeskRuntime } from "@/lib/deals/runtime";
 import { can } from "@/lib/deals/session";
-import { DEAL_PROGRAM_LABELS, dealPrograms, type LenderAccount, type LenderAccountKind } from "@/lib/deals/types";
-import { lenderAction, saveLenderAction } from "@/app/(staff)/deals/actions";
-import { Badge, Check, Field, Flash, Loading, LoanTypeBadges, LoanTypeFieldset, NotConfigured, Section, Select, SignInRequired, Submit, Table, money, when } from "@/app/(staff)/deals/ui";
+import { DEAL_PROGRAM_LABELS, type LenderAccount, type LenderAccountKind } from "@/lib/deals/types";
+import { lenderAction } from "@/app/(staff)/deals/actions";
+import { Badge, Flash, Loading, LoanTypeBadges, NotConfigured, Section, SignInRequired, Submit, Table, money, when } from "@/app/(staff)/deals/ui";
 import { FilterLink, ResultsSummary } from "./_components/FilterNav";
 import { LenderFilters } from "./_components/LenderFilters";
 
@@ -153,14 +152,13 @@ async function LendersData({ searchParams }: { searchParams: Search }) {
     <>
       <Flash error={one("error")} notice={one("notice")} />
       {write ? (
-        // The form sits below the (long, paged) table; this puts the way to it at the top.
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-titanium">
             {lenders.length} {lenders.length === 1 ? "lender" : "lenders"} in all.
           </p>
-          <a className="pill pill-primary min-h-11" href="#add-lender">
+          <Link className="pill pill-primary min-h-11" href="/lenders/new">
             Add a lender
-          </a>
+          </Link>
         </div>
       ) : (
         <p className="notice-warning rounded-2xl px-4 py-3 text-sm" role="note">
@@ -271,55 +269,6 @@ async function LendersData({ searchParams }: { searchParams: Search }) {
         </div>
         {view.pages > 1 ? <Pagination query={query} view={view} /> : null}
       </Section>
-      {write ? (
-        <Section description="Phone, address, more contacts and account numbers go on the lender's own page once it is saved." id="add-lender" title="Add a lender">
-          <form action={saveLenderAction} className="grid gap-4 sm:grid-cols-2">
-            <Field label="Name" name="name" required />
-            <Select label="Lender category" name="category" options={lenderCategories.map((c) => ({ value: c, label: c.replace(/_/g, " ").toLowerCase() }))} />
-            <Field hint="Charter or license number evidencing the category." label="Category evidence" name="categoryEvidenceRef" />
-            <fieldset className="sm:col-span-2">
-              <legend className="field-label">Programs</legend>
-              <div className="grid gap-1 sm:grid-cols-3">
-                {dealPrograms.map((p) => (
-                  <label className="flex items-center gap-2 text-sm" key={p}>
-                    <input name="programs" type="checkbox" value={p} /> {DEAL_PROGRAM_LABELS[p]}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            <div className="sm:col-span-2">
-              <LoanTypeFieldset legend="Loan types" name="loanTypes" selected={[]} />
-              <p className="mt-1 text-xs text-titanium">Leave all unticked to fill them in from the programs and notes.</p>
-            </div>
-            <Field label="Minimum loan (USD)" name="minLoan" />
-            <Field label="Maximum loan (USD)" name="maxLoan" />
-            <Field hint="Comma separated; empty = nationwide." label="States" name="states" placeholder="CA, NV" />
-            <Field label="Asset types" name="assetTypes" placeholder="assisted living, hotel" />
-            <Select
-              label="Fee split"
-              name="feeSplitKind"
-              options={[
-                { value: "none", label: "None" },
-                { value: "percent_of_loan", label: "% of loan" },
-                { value: "percent_of_lender_fee", label: "% of lender fee" },
-                { value: "flat", label: "Flat (cents)" },
-              ]}
-            />
-            <Field label="Split value" name="feeSplitValue" step="0.0001" type="number" />
-            <Field label="Fee / correspondent agreement ref" name="feeAgreementRef" />
-            <Field label="Appetite notes" name="appetiteNotes" />
-            <Field autoComplete="off" label="Primary contact name" name="contactName" />
-            <Field autoComplete="off" hint="A name creates the primary contact; an email alone becomes the submission inbox." label="Primary contact email" name="contactEmail" type="email" />
-            <div className="flex flex-col gap-2 sm:col-span-2">
-              <Check label="Broker-friendly" name="brokerFriendly" />
-              <Check defaultChecked label="Appetite and split verified today" name="verifiedNow" />
-            </div>
-            <div className="sm:col-span-2">
-              <Submit>Add lender</Submit>
-            </div>
-          </form>
-        </Section>
-      ) : null}
     </>
   );
 }

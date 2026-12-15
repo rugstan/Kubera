@@ -396,6 +396,11 @@ test("an analyst reads the submission without forms", async ({ page }) => {
   // The lender list says why there is no way to add a lender, instead of hiding it silently.
   await page.goto(`${base}/lenders`);
   await expect(page.getByRole("note").filter({ hasText: "only a broker or administrator can add or edit lenders" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Add a lender", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Add a lender" })).toHaveCount(0);
+  // Only the Lenders sub-nav offers the page; the list has no Add a lender button for an analyst.
+  await expect(page.getByRole("link", { name: "Add a lender", exact: true })).toHaveCount(1);
+  await expect(page.getByRole("navigation", { name: "Lenders" }).getByRole("link", { name: "Add a lender" })).toBeVisible();
+  await page.goto(`${base}/lenders/new`);
+  await expect(page.getByRole("note").filter({ hasText: "only a broker or administrator can add or edit lenders" })).toBeVisible();
+  await expect(page.getByRole("form", { name: "Add a lender" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add lender" })).toHaveCount(0);
 });

@@ -54,6 +54,19 @@ describe("lender rows", () => {
   });
 });
 
+describe("updateLender with expectedUpdatedAt", () => {
+  it("writes only while the row's updatedAt is the one the caller read", async () => {
+    const { store, a } = await world();
+    const later = new Date(T0.getTime() + 60_000);
+    const saved = await store.updateLender(a.id, { appetiteNotes: "First" }, "broker:ana", later, { expectedUpdatedAt: a.updatedAt });
+    expect(saved).toMatchObject({ appetiteNotes: "First", updatedAt: later.toISOString() });
+    await expect(store.updateLender(a.id, { appetiteNotes: "Second" }, "broker:lee", later, { expectedUpdatedAt: a.updatedAt })).rejects.toThrow(ConcurrentUpdateError);
+    expect((await store.getLender(a.id))!.appetiteNotes).toBe("First");
+    // Without the option, an update is unconditional as before.
+    expect(await store.updateLender(a.id, { appetiteNotes: "Third" }, "broker:lee", later)).toMatchObject({ appetiteNotes: "Third" });
+  });
+});
+
 describe("slim lender reads", () => {
   it("lists only id, name, programs, loan types and active, by name, honoring activeOnly", async () => {
     const { store, a, b } = await world();
