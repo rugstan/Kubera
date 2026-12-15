@@ -141,6 +141,14 @@ describe("runAssistant: refine and update", () => {
     expect(result.found).not.toContain("program"); // unchanged by the follow-up
   });
 
+  it("does not let the AI's repeat of a current value undo what the rules read from the follow-up", async () => {
+    const { gateway } = aiGateway({ ...AI_ANSWER, ltvPct: 70, propertyState: "AZ", questions: [] }); // the old values, echoed
+    const { result } = await runAssistant({ mode: "refine", followUp: "LTV is 78% now", current }, deps({ gateway }));
+    expect(result.profile.ltvPct).toBe(78);
+    expect(result.found).toContain("ltvPct");
+    expect(result.found).not.toContain("propertyState");
+  });
+
   it("re-runs only the matcher on an update", async () => {
     const { gateway, anthropic } = aiGateway(AI_ANSWER);
     const allowAi = vi.fn(async () => true);

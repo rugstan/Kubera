@@ -21,21 +21,8 @@ import type { IntakeField, IntakeProfile } from "@/lib/agents/lenders/intake";
 // focus to the results heading, or to the message when there is one.
 
 type Option = { value: string; label: string };
-export type AssistantOptions = { programs: Option[]; states: Option[]; assetClasses: Option[] };
+export type AssistantOptions = { programs: Option[]; states: Option[]; assetClasses: Option[]; fieldLabels: Readonly<Record<IntakeField, string>> };
 
-const FIELD_NAMES: Record<IntakeField, string> = {
-  program: "program",
-  loanAmountCents: "loan amount",
-  propertyState: "state",
-  assetClass: "asset class",
-  ltvPct: "LTV",
-  ltcPct: "LTC",
-  dscr: "DSCR",
-  debtYieldPct: "debt yield",
-  lienPosition: "lien position",
-  requiresNonRecourse: "recourse",
-  targetCloseDays: "days to close",
-};
 
 const dollars = (cents: number | null) => (cents === null ? "" : (cents / 100).toLocaleString("en-US", { maximumFractionDigits: 2 }));
 const numText = (n: number | null) => (n === null ? "" : String(n));
@@ -152,7 +139,7 @@ function Understood({ result, options, description, seq, formAction, pending }: 
         What I understood
       </h3>
       <p className="mt-1 text-sm text-titanium">
-        {result.found.length ? `Read from your description: ${result.found.map((f) => FIELD_NAMES[f]).join(", ")}.` : "Nothing new was read from the text."} Blank fields are not tested. Check and correct anything, then update the matches.
+        {result.found.length ? `Read from your description: ${result.found.map((f) => options.fieldLabels[f]).join(", ")}.` : "Nothing new was read from the text."} Blank fields are not tested. Check and correct anything, then update the matches.
       </p>
       {result.notes.length ? (
         <ul className="mt-2 list-disc pl-5 text-xs text-titanium">

@@ -30,7 +30,7 @@ import { resolveTaskModel } from "@/lib/ai/model-settings";
 import { dealPrograms } from "@/lib/deals/types";
 import { escapeXmlText } from "@/lib/mail/escape";
 import { redactText } from "@/lib/privacy/classification";
-import { emptyIntake, sanitizeIntake, type IntakeProfile } from "./intake";
+import { sanitizeIntake, type IntakeProfile } from "./intake";
 import { assetClasses, lienPositions } from "./types";
 
 /** Default model (task "lenders.intake" in lib/ai/model-settings.ts; an administrator may choose another on /settings/ai). */
@@ -294,9 +294,4 @@ export async function readLoanWithAi(
   } finally {
     clearTimeout(timer);
   }
-}
-
-/** An empty AI read, for callers that need a value when the model did not run. */
-export function emptyAiIntake(): AiIntake {
-  return { profile: emptyIntake(), questions: [] };
 }

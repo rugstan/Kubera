@@ -11,10 +11,9 @@
 // approved credit boxes. The AI never sees the panel; its questions are
 // checked before they are shown. Stateless: nothing here is stored.
 
-import { DEAL_PROGRAM_LABELS } from "@/lib/deals/types";
-import { formatPhone, telHref } from "@/lib/deals/lender-contacts";
-import type { LenderPanelEntry } from "@/lib/deals/types";
 import type { ModelGateway } from "@/lib/ai/gateway";
+import { formatPhone, telHref } from "@/lib/deals/lender-contacts";
+import { DEAL_PROGRAM_LABELS, type LenderPanelEntry } from "@/lib/deals/types";
 import { AI_OFF_NOTICE, DESCRIPTION_MAX_CHARS, RATE_LIMIT_NOTICE, type AssistantResult, type LenderContactView, type MatchView } from "./assistant-view";
 import { emptyIntake, INTAKE_FIELDS, mergeIntake, parseLoanDescription, sanitizeIntake, setFields, toDealProfile, type IntakeField, type IntakeProfile } from "./intake";
 import { maskLoanText, readLoanWithAi, type AiFallbackReason } from "./intake-ai";
@@ -70,9 +69,12 @@ export async function runAssistant(run: AssistantRun, deps: AssistantDeps, field
     { gateway: deps.gateway, beforeCall: deps.allowAi, ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}) },
   );
   if (ai.ok) {
-    profile = mergeIntake(profile, ai.intake.profile);
-    // On a follow-up the AI repeats the current fields; only what changed counts as read.
-    for (const f of setFields(ai.intake.profile)) if (run.mode === "read" || ai.intake.profile[f] !== base[f]) found.add(f);
+    // On a follow-up the AI repeats the current fields. Only what it changed
+    // counts, so a repeated old value never undoes what the rules read from the follow-up.
+    const changed = { ...ai.intake.profile };
+    if (run.mode === "refine") for (const f of INTAKE_FIELDS) if (changed[f] === base[f]) (changed as Record<IntakeField, unknown>)[f] = null;
+    profile = mergeIntake(profile, changed);
+    for (const f of setFields(changed)) found.add(f);
     questions = ai.intake.questions;
     aiUsed = true;
   } else reason = ai.reason;

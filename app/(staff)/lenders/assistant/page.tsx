@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import { STATE_OPTIONS } from "@/lib/agents/lenders/intake";
+import { INTAKE_FIELD_LABELS, STATE_OPTIONS } from "@/lib/agents/lenders/intake";
 import { lenderRuntime } from "@/lib/agents/lenders/runtime";
 import { ASSET_CLASS_LABELS, assetClasses } from "@/lib/agents/lenders/types";
 import { currentStaff } from "@/lib/deals/runtime";
@@ -15,6 +15,7 @@ const OPTIONS: AssistantOptions = {
   programs: dealPrograms.map((p) => ({ value: p, label: DEAL_PROGRAM_LABELS[p] })),
   states: STATE_OPTIONS.map((s) => ({ value: s.value, label: `${s.label} (${s.value})` })),
   assetClasses: assetClasses.map((a) => ({ value: a, label: ASSET_CLASS_LABELS[a] })),
+  fieldLabels: INTAKE_FIELD_LABELS,
 };
 
 export default function LenderAssistantPage() {
