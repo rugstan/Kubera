@@ -1,0 +1,196 @@
+import { describe, expect, it, vi } from "vitest";
+import { createGateway } from "@/lib/ai/gateway";
+import { FakeModelProvider } from "@/lib/ai/gateway/fake";
+import { MemoryTracer } from "@/lib/langfuse";
+import { contactView, intakeFromForm, parseDollars, prepareText, runAssistant, type AssistantDeps } from "./assistant";
+import { AI_OFF_NOTICE, RATE_LIMIT_NOTICE } from "./assistant-view";
+import { emptyIntake } from "./intake";
+import { creditBox, NOW, panelLender } from "./test-fixtures";
+
+const BRIEF = "$4.2M bridge on a 60-unit multifamily in Phoenix, 70% LTV, 1.25 DSCR, needs to close in 30 days, non-recourse";
+
+const fund = panelLender({ id: "fund", name: "Sample Private Fund", programs: ["PRIVATE_BRIDGE", "HARD_MONEY"], contactName: null, primaryContactName: null, contactEmail: "deals@fund.example", mainPhone: "+16025550100", mainPhoneExt: "12" });
+const bank = panelLender({ id: "bank", name: "Example Community Bank", programs: ["PRIVATE_BRIDGE", "AGENCY"], states: ["CA"], contactEmail: null, generalEmail: "lending@bank.example" });
+const boxes = [
+  creditBox({ id: "fund-box", lenderId: "fund", label: "Fund bridge desk", programs: ["PRIVATE_BRIDGE"], assetClasses: [], states: [], minLoanCents: 100_000_000, maxLoanCents: 2_500_000_000, maxLtvPct: 75, minDscr: 1.2, recourse: "non_recourse", typicalCloseDays: 30 }),
+  creditBox({ id: "bank-box", lenderId: "bank", label: "Bank bridge (CA)", programs: ["PRIVATE_BRIDGE"], assetClasses: [], states: ["CA"], minLoanCents: 100_000_000, maxLoanCents: 2_500_000_000, maxLtvPct: 80, minDscr: 1.1, recourse: "full", typicalCloseDays: 45 }),
+];
+
+function deps(over: Partial<AssistantDeps> = {}): AssistantDeps {
+  return {
+    boxes: { listBoxes: async (o) => boxes.filter((b) => !o?.status || b.status === o.status) },
+    lenders: async () => [fund, bank],
+    now: () => NOW,
+    gateway: null,
+    allowAi: async () => true,
+    ...over,
+  };
+}
+
+function aiGateway(answer: Record<string, unknown>) {
+  const anthropic = new FakeModelProvider("anthropic", () => ({ text: JSON.stringify(answer) }));
+  return { anthropic, gateway: createGateway({ providers: { anthropic }, tracer: new MemoryTracer() }) };
+}
+
+const AI_ANSWER = {
+  program: "PRIVATE_BRIDGE",
+  loanAmount: 4_200_000,
+  propertyState: "AZ",
+  assetClass: "MULTIFAMILY",
+  ltvPct: 70,
+  ltcPct: null,
+  dscr: 1.25,
+  debtYieldPct: 9,
+  lienPosition: "first",
+  requiresNonRecourse: true,
+  targetCloseDays: 30,
+  questions: ["Is the property stabilized?"],
+};
+
+describe("runAssistant: read", () => {
+  it("uses the rules alone when the AI is off, and says so", async () => {
+    const { result, aiFallback } = await runAssistant({ mode: "read", description: BRIEF }, deps());
+    expect(aiFallback).toBe("no_gateway");
+    expect(result.notice).toBe(AI_OFF_NOTICE);
+    expect(result.aiUsed).toBe(false);
+    expect(result.profile).toMatchObject({ program: "PRIVATE_BRIDGE", loanAmountCents: 420_000_000, propertyState: "AZ", ltvPct: 70, dscr: 1.25, requiresNonRecourse: true, targetCloseDays: 30 });
+    expect(result.match?.ranked.map((r) => r.name)).toEqual(["Sample Private Fund"]);
+    expect(result.match?.notAFit).toEqual([expect.objectContaining({ name: "Example Community Bank", boxLabel: "Bank bridge (CA)", failures: expect.arrayContaining([expect.stringMatching(/AZ/)]) })]);
+    expect(result.match?.programLabel).toBe("Private bridge");
+  });
+
+  it("lets a valid AI value fill or override the rules value", async () => {
+    const { gateway } = aiGateway(AI_ANSWER);
+    const { result } = await runAssistant({ mode: "read", description: BRIEF }, deps({ gateway }));
+    expect(result.aiUsed).toBe(true);
+    expect(result.notice).toBeNull();
+    expect(result.profile.debtYieldPct).toBe(9); // only the AI read it
+    expect(result.found).toContain("debtYieldPct");
+    expect(result.questions).toEqual(["Is the property stabilized?"]);
+  });
+
+  it("keeps the rules values where the AI output is out of range", async () => {
+    const { gateway } = aiGateway({ ...AI_ANSWER, ltvPct: 170, program: "NOT_A_PROGRAM", questions: [] });
+    const { result } = await runAssistant({ mode: "read", description: BRIEF }, deps({ gateway }));
+    expect(result.profile).toMatchObject({ ltvPct: 70, program: "PRIVATE_BRIDGE" });
+  });
+
+  it("falls back to the rules on a refusal, quietly", async () => {
+    const anthropic = new FakeModelProvider("anthropic", { stopReason: "refusal", text: "" });
+    const { result, aiFallback } = await runAssistant({ mode: "read", description: BRIEF }, deps({ gateway: createGateway({ providers: { anthropic }, tracer: new MemoryTracer() }) }));
+    expect(aiFallback).toBe("model_refused");
+    expect(result.notice).toBe(AI_OFF_NOTICE);
+    expect(result.profile.program).toBe("PRIVATE_BRIDGE");
+  });
+
+  it("skips the AI past the rate limit, with a friendly message, and never calls the model", async () => {
+    const { gateway, anthropic } = aiGateway(AI_ANSWER);
+    const { result, aiFallback } = await runAssistant({ mode: "read", description: BRIEF }, deps({ gateway, allowAi: async () => false }));
+    expect(aiFallback).toBe("rate_limited");
+    expect(result.notice).toBe(RATE_LIMIT_NOTICE);
+    expect(anthropic.requests).toHaveLength(0);
+    expect(result.match?.ranked).toHaveLength(1);
+  });
+
+  it("does not count the rate limit when the AI is off", async () => {
+    const allowAi = vi.fn(async () => true);
+    await runAssistant({ mode: "read", description: BRIEF }, deps({ allowAi }));
+    const noKey = createGateway({ providers: { anthropic: new FakeModelProvider("anthropic", {}, false) }, tracer: new MemoryTracer() });
+    await runAssistant({ mode: "read", description: BRIEF }, deps({ gateway: noKey, allowAi }));
+    expect(allowAi).not.toHaveBeenCalled();
+  });
+
+  it("masks restricted values before the rules or the model see them", async () => {
+    const { gateway, anthropic } = aiGateway(AI_ANSWER);
+    const { readText } = await runAssistant({ mode: "read", description: `${BRIEF}. Guarantor SSN 123-45-6789` }, deps({ gateway }));
+    expect(readText).toContain("[REDACTED:ssn]");
+    expect(readText).not.toContain("123-45-6789");
+    expect(JSON.stringify(anthropic.requests[0]!.messages)).not.toContain("123-45-6789");
+  });
+
+  it("asks for a program instead of ranking when none is known", async () => {
+    const { result } = await runAssistant({ mode: "read", description: "$3M loan in Texas, 65% LTV" }, deps());
+    expect(result.profile.program).toBeNull();
+    expect(result.match).toBeNull();
+  });
+
+  it("labels the static fallback when no approved box covers the program", async () => {
+    const { result } = await runAssistant({ mode: "read", description: "HUD 232 refinance of a skilled nursing facility in California, $12M" }, deps());
+    expect(result.match?.usedFallback).toBe(true);
+    expect(result.match?.ranked).toEqual([]);
+    expect(result.match?.fallback.length).toBeGreaterThan(0);
+    for (const f of result.match!.fallback) expect(f.reason).toMatch(/^Static routing table/);
+  });
+});
+
+describe("runAssistant: refine and update", () => {
+  const current = { ...emptyIntake(), program: "PRIVATE_BRIDGE" as const, loanAmountCents: 420_000_000, propertyState: "AZ", ltvPct: 70 };
+
+  it("applies a follow-up on top of the current fields with the rules", async () => {
+    const { result } = await runAssistant({ mode: "refine", followUp: "Actually it's in California at 78% LTV", current }, deps());
+    expect(result.profile).toMatchObject({ program: "PRIVATE_BRIDGE", loanAmountCents: 420_000_000, propertyState: "CA", ltvPct: 78 });
+    expect(result.found).toEqual(["propertyState", "ltvPct"]);
+  });
+
+  it("sends the current fields to the AI on a follow-up", async () => {
+    const { gateway, anthropic } = aiGateway({ ...AI_ANSWER, propertyState: "CA" });
+    const { result } = await runAssistant({ mode: "refine", followUp: "move it to LA", current }, deps({ gateway }));
+    expect(String(anthropic.requests[0]!.messages[0]!.content)).toContain("<current_profile>");
+    expect(result.profile.propertyState).toBe("CA");
+    expect(result.found).toContain("propertyState");
+    expect(result.found).not.toContain("program"); // unchanged by the follow-up
+  });
+
+  it("re-runs only the matcher on an update", async () => {
+    const { gateway, anthropic } = aiGateway(AI_ANSWER);
+    const allowAi = vi.fn(async () => true);
+    const { result } = await runAssistant({ mode: "update", current: { ...current, ltvPct: 80 } }, deps({ gateway, allowAi }));
+    expect(anthropic.requests).toHaveLength(0);
+    expect(allowAi).not.toHaveBeenCalled();
+    expect(result.notice).toBeNull();
+    expect(result.match?.ranked).toEqual([]);
+    expect(result.match?.notAFit.find((n) => n.name === "Sample Private Fund")?.failures).toEqual(expect.arrayContaining([expect.stringMatching(/LTV 80% exceeds the 75% maximum/)]));
+  });
+});
+
+describe("contacts", () => {
+  it("shows the main phone as a tel: link and the submission or general email", () => {
+    expect(contactView(fund)).toEqual({ name: null, phone: { href: "tel:+16025550100;ext=12", label: expect.stringContaining("ext. 12") }, email: "deals@fund.example" });
+    expect(contactView(bank).email).toBe("lending@bank.example");
+  });
+});
+
+describe("the understood form", () => {
+  const form = (values: Record<string, string>) => (name: string) => values[name] ?? null;
+
+  it("reads blank fields as not stated", () => {
+    expect(intakeFromForm(form({})).profile).toEqual(emptyIntake());
+  });
+
+  it("reads every field", () => {
+    const { profile, fieldErrors } = intakeFromForm(
+      form({ program: "AGENCY", loanAmount: "$4,200,000", propertyState: "OH", assetClass: "MULTIFAMILY", ltvPct: "72.5%", ltcPct: "", dscr: "1.30x", debtYieldPct: "8", lienPosition: "second", requiresNonRecourse: "on", targetCloseDays: "45" }),
+    );
+    expect(fieldErrors).toEqual({});
+    expect(profile).toEqual({ program: "AGENCY", loanAmountCents: 420_000_000, propertyState: "OH", assetClass: "MULTIFAMILY", ltvPct: 72.5, ltcPct: null, dscr: 1.3, debtYieldPct: 8, lienPosition: "second", requiresNonRecourse: true, targetCloseDays: 45 });
+  });
+
+  it("drops out-of-range or malformed values with a message", () => {
+    const { profile, fieldErrors } = intakeFromForm(form({ program: "NOPE", loanAmount: "lots", ltvPct: "140", dscr: "-1", targetCloseDays: "0", propertyState: "ZZ" }));
+    expect(profile).toEqual(emptyIntake());
+    expect(Object.keys(fieldErrors).sort()).toEqual(["dscr", "loanAmountCents", "ltvPct", "targetCloseDays"]);
+    expect(fieldErrors.ltvPct).toMatch(/at most 100%/);
+  });
+
+  it("parses dollar shorthand", () => {
+    expect(parseDollars("4.2m")).toBe(4_200_000);
+    expect(parseDollars("$850k")).toBe(850_000);
+    expect(parseDollars("1,250,000")).toBe(1_250_000);
+    expect(parseDollars("four million")).toBeNaN();
+  });
+
+  it("caps and masks typed text", () => {
+    expect(prepareText(`  ${"a".repeat(5_000)}`)).toHaveLength(2_000);
+    expect(prepareText("acct SSN 123-45-6789")).toBe("acct SSN [REDACTED:ssn]");
+  });
+});

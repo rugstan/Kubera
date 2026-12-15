@@ -174,3 +174,15 @@ describe("readLoanWithAi", () => {
     expect(r.ok && r.intake.questions).toEqual(["What is the occupancy?"]);
   });
 });
+
+describe("readLoanWithAi rate limit", () => {
+  it("checks the limit only when the model would run, and skips the call when it is hit", async () => {
+    const { gateway, anthropic } = gatewayAnswering(answer());
+    expect(await readLoanWithAi({ text: "$4.2M bridge" }, { gateway, beforeCall: async () => false })).toMatchObject({ ok: false, reason: "rate_limited" });
+    expect(anthropic.requests).toHaveLength(0);
+    let checked = 0;
+    const noKey = createGateway({ providers: { anthropic: new FakeModelProvider("anthropic", {}, false) }, tracer: new MemoryTracer() });
+    await readLoanWithAi({ text: "$4.2M bridge" }, { gateway: noKey, beforeCall: async () => (checked++, true) });
+    expect(checked).toBe(0);
+  });
+});

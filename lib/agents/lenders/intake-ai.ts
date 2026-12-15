@@ -217,6 +217,7 @@ export function renderIntakeForModel(text: string, current: IntakeProfile | null
 export type AiFallbackReason =
   | "no_gateway"
   | "model_unavailable"
+  | "rate_limited"
   | "model_refused"
   | "model_truncated"
   | "model_output_invalid"
@@ -234,12 +235,18 @@ class IntakeTimeoutError extends Error {
 
 export async function readLoanWithAi(
   input: { text: string; current?: IntakeProfile | null; lenderNames?: readonly string[] },
-  deps: { gateway: ModelGateway | null; timeoutMs?: number },
+  deps: {
+    gateway: ModelGateway | null;
+    timeoutMs?: number;
+    /** Checked only when the model would run (the per-user rate limit); false skips the call. */
+    beforeCall?: () => Promise<boolean>;
+  },
 ): Promise<AiRead> {
   if (!deps.gateway) return { ok: false, reason: "no_gateway", prompt: null };
   const registered = intakePrompt();
   const ref = agentRegistry().runRef(registered, await resolveTaskModel("lenders.intake"));
   if (!deps.gateway.available(ref.model, "anthropic")) return { ok: false, reason: "model_unavailable", prompt: null };
+  if (deps.beforeCall && !(await deps.beforeCall())) return { ok: false, reason: "rate_limited", prompt: null };
 
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
