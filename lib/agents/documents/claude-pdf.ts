@@ -12,7 +12,7 @@ import type { BetaMessageStreamParams } from "@anthropic-ai/sdk/resources/beta/m
 import { MODELS, type Effort } from "@/lib/ai/gateway";
 import { CLAUDE_FALLBACK_BETA, claudeResult, supportsServerFallback, type AnthropicLike } from "@/lib/ai/gateway/anthropic";
 import { assertRoutable } from "@/lib/ai/routing";
-import { getTracer, type Tracer } from "@/lib/langfuse";
+import { flushTraces, getTracer, type Tracer } from "@/lib/langfuse";
 import { extractionPrompt, extractionSchema, parseModelExtraction, PDF_USER_INSTRUCTION } from "./prompt";
 import { specFor } from "./specs";
 import type { DocType, ExtractionResult } from "./types";
@@ -161,7 +161,8 @@ export class AnthropicDocumentClient implements ClaudeDocumentClient {
       trace.end({ level: "ERROR" });
       throw err;
     } finally {
-      await tracer.flush();
+      // Awaited on serverless (Vercel) and in the scan worker, in the background on a long-lived server.
+      await flushTraces(tracer);
     }
   }
 }

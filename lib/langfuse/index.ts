@@ -274,3 +274,30 @@ export function getTracer(): Tracer {
 export function setTracer(t: Tracer | undefined): void {
   tracer = t;
 }
+
+// --- Flushing ------------------------------------------------------------------------
+
+type RuntimeEnv = { VERCEL?: string; VERCEL_ENV?: string; NEXT_RUNTIME?: string };
+
+/**
+ * Whether a model call should wait for its traces to reach Langfuse before it
+ * returns. Yes on Vercel (VERCEL / VERCEL_ENV set), where a function can be
+ * frozen as soon as it has responded, and outside the Next server (scripts,
+ * evals, the scan worker, tests), which may exit as soon as their work is done.
+ * No on a long-lived Next server (the VPS, `next start`): there the flush runs
+ * in the background instead of adding the Langfuse round trip, and up to its
+ * 5-second timeout, to every call. Next sets NEXT_RUNTIME in its server bundles.
+ */
+export function awaitTraceFlush(env: RuntimeEnv = { VERCEL: process.env.VERCEL, VERCEL_ENV: process.env.VERCEL_ENV, NEXT_RUNTIME: process.env.NEXT_RUNTIME }): boolean {
+  if (env.VERCEL?.trim() || env.VERCEL_ENV?.trim()) return true;
+  return env.NEXT_RUNTIME !== "nodejs";
+}
+
+/**
+ * Sends a tracer's buffered events: awaited when `wait` (default awaitTraceFlush()),
+ * otherwise in the background, where a crash can lose the last traces. Never throws.
+ */
+export async function flushTraces(t: Tracer, wait: boolean = awaitTraceFlush()): Promise<void> {
+  const sent = t.flush().catch(() => {});
+  if (wait) await sent;
+}
