@@ -72,7 +72,7 @@ describe("matchLenders", () => {
     expect(second!.warnings.join(" ")).toMatch(/Last verified \d+ days ago/);
     expect(second!.box.id).toBe("box-2"); // the TX-only box was knocked out; the CA box matched
     expect(r.excluded.map((e) => [e.lender?.name, e.failures])).toEqual([
-      ["Lument", ["Panel record has no appetite for this program (update the panel)"]],
+      ["Lument", ["Lending profile has no appetite for this program (update the lender's lending profile)"]],
       ["Inactive Capital", ["Lender is inactive on the panel"]],
     ]);
   });
@@ -125,7 +125,7 @@ describe("fallbackSuggestions", () => {
   it("resolves routing codes to readable names even when the lender is not on the panel", () => {
     const s = fallbackSuggestions("SBA_504", []);
     expect(s.map((x) => x.name)).toEqual(["Tmc Financing CDC", "Vium Capital", "Liberty SBF", "Harvest SBF", "Ready Capital"]);
-    expect(s.every((x) => x.lender === null && /not on the lender panel/.test(x.reason))).toBe(true);
+    expect(s.every((x) => x.lender === null && /not on the lender list/.test(x.reason))).toBe(true);
     expect(fallbackSuggestions("BANK_LIFE_CO", [])).toEqual([]);
   });
 });

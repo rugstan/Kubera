@@ -18,7 +18,7 @@ export default function NewBoxPage({ searchParams }: { searchParams: Search }) {
   return (
     <>
       <div>
-        <p className="eyebrow">Lender matching</p>
+        <p className="eyebrow">Lenders</p>
         <h1 className="mt-1 text-3xl font-semibold text-ink">New credit box</h1>
         <p className="mt-2 max-w-2xl text-sm text-titanium">A new box starts in review; a broker approves it before matching uses it.</p>
       </div>

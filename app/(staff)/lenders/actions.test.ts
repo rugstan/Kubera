@@ -197,7 +197,7 @@ describe("approving a box on its page still runs every check", () => {
   it("refuses a program the lender's profile does not list", async () => {
     const box = await insert({ lenderId: FUND, programs: ["SBA_504"] });
     const u = await review(box.id);
-    expect(u.searchParams.get("error")).toMatch(/^Sample Private Fund \(demo\)'s panel record does not list SBA_504; update the panel first$/);
+    expect(u.searchParams.get("error")).toMatch(/^Sample Private Fund \(demo\)'s lending profile does not list SBA_504; update the lender's lending profile first$/);
     expect((await boxes().getBox(box.id))!.status).toBe("pending_review");
   });
 

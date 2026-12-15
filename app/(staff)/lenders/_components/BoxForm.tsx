@@ -42,7 +42,7 @@ export function BoxForm({ box, lenders, defaults, back }: { box: CreditBox | nul
       <Field defaultValue={box?.label} label="Label" name="label" placeholder="e.g. HUD 232 — West" required />
       <Select
         defaultValue={start?.lenderId ?? ""}
-        label="Panel lender"
+        label="Lender"
         name="lenderId"
         options={[{ value: "", label: box ? "Not linked yet" : "Choose a lender" }, ...lenders.map((l) => ({ value: l.id, label: `${l.name}${l.active ? "" : " (inactive)"}` }))]}
       />

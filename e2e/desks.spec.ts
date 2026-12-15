@@ -288,7 +288,7 @@ test("a construction report order waits for broker approval and the CSLB check r
 test("a broker adds a credit box, approves it, and the deal matches it", async ({ page }) => {
   await signIn(page, "/lenders/boxes/new");
   await page.getByLabel("Label").fill("SBA 504 hotels, California (demo)");
-  await page.getByLabel("Panel lender").selectOption({ label: "Example Community Bank (demo)" });
+  await page.getByLabel("Lender", { exact: true }).selectOption({ label: "Example Community Bank (demo)" });
   await page.getByRole("group", { name: "Programs" }).getByLabel("SBA 504").check();
   await page.getByRole("textbox", { name: /^States/ }).fill("CA");
   await page.getByLabel("Minimum loan (USD)").fill("1,000,000");
@@ -393,7 +393,7 @@ test("a broker completes a lender's contact info, contacts and account numbers, 
   await expectAccessibleAndReflows(page, "lender detail");
 
   await page.goto(`${base}/lenders`);
-  const row = section(page, "Panel").getByRole("row").filter({ has: page.getByRole("link", { name: "Example Community Bank (demo)", exact: true }) });
+  const row = section(page, "Lender list").getByRole("row").filter({ has: page.getByRole("link", { name: "Example Community Bank (demo)", exact: true }) });
   await expect(row).toContainText("Riley Chen (demo)");
   // The list shows the email and the phone as links, and our account numbers masked, with a way to manage them.
   await expect(row.getByRole("link", { name: "riley@bank.example" })).toHaveAttribute("href", "mailto:riley@bank.example");
@@ -403,7 +403,7 @@ test("a broker completes a lender's contact info, contacts and account numbers, 
   const listHtml = await (await page.request.get(page.url())).text();
   expect(listHtml).not.toContain("0099887766");
   expect(listHtml).not.toContain("DEMO-BRK-48210937");
-  const other = section(page, "Panel").getByRole("row").filter({ has: page.getByRole("link", { name: "Sample DSCR Lender (demo)", exact: true }) });
+  const other = section(page, "Lender list").getByRole("row").filter({ has: page.getByRole("link", { name: "Sample DSCR Lender (demo)", exact: true }) });
   await expect(other.getByRole("link", { name: "Add account # for Sample DSCR Lender (demo)" })).toBeVisible();
 });
 
@@ -470,7 +470,7 @@ test("a broker filters the lender panel by loan type, and the filtered view is a
   await expect(page).toHaveURL(`${base}/lenders/new`);
   await expect(page.getByRole("form", { name: "Add a lender" }).getByRole("textbox", { name: /^Name/ })).toBeInViewport();
   await page.goto(`${base}/lenders`);
-  const panel = section(page, "Panel");
+  const panel = section(page, "Lender list");
   const chips = panel.getByRole("group", { name: "Loan type" });
   const row = (name: string) => panel.getByRole("row").filter({ has: page.getByRole("link", { name, exact: true }) });
   const apply = () => panel.getByRole("button", { name: "Show lenders" }).click();

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { gotoHydrated } from "./helpers";
 
-// Lender matching (WS-M). The e2e server has no staff session and no database,
+// Lenders (WS-M and the lender list). The e2e server has no staff session and no database,
 // so every lenders page sends the visitor to sign-in (keeping the requested
 // path), renders no records or submission forms, and the PDF preview answers 401.
 const DEAL = "00000000-0000-4000-8000-000000000001";

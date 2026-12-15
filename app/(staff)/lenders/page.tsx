@@ -165,7 +165,7 @@ async function LendersData({ searchParams }: { searchParams: Search }) {
           You have read access: only a broker or administrator can add or edit lenders.
         </p>
       )}
-      <Section description="Filter by the kind of loan a lender makes; deal programs still drive matching." id="panel" title="Panel">
+      <Section description="Filter by the kind of loan a lender makes; deal programs still drive matching." id="lender-list" title="Lender list">
         <LenderFilters amountText={amountText} counts={view.counts} query={query} resultsId="lender-results" />
         {amountText ? (
           <p className="notice-warning mt-4 rounded-2xl px-4 py-3 text-sm" role="status">
@@ -174,17 +174,17 @@ async function LendersData({ searchParams }: { searchParams: Search }) {
         ) : null}
         <ResultsSummary className="mt-4 text-sm text-titanium" id="lender-results" query={`${serializeLenderListQuery({ ...query, page: view.page })}|${amountText ?? ""}`}>
           {view.total ? `Showing ${view.from}–${view.to} of ${view.total} lenders` : "No lenders match"}
-          {filtered ? ` (${view.panelTotal} on the panel)` : ""}
+          {filtered ? ` (${view.panelTotal} in all)` : ""}
         </ResultsSummary>
         <AppliedFilters query={query} />
         <div className="mt-4">
           {view.total === 0 && lenders.length === 0 ? (
-            <p className="text-sm text-titanium">No lenders on the panel yet.</p>
+            <p className="text-sm text-titanium">No lenders yet.</p>
           ) : view.total === 0 ? (
             <EmptyState links={emptyStateSuggestions(query)} />
           ) : (
             <Table
-              empty="No lenders on the panel yet."
+              empty="No lenders yet."
               head={["Lender", "Contact", "Our account #", "Deal programs", "Credit boxes", "Size", "Fee split", "Verified", ""]}
               label="Lenders matching the filters"
               rows={view.rows.map((l) => {

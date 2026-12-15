@@ -1,4 +1,4 @@
-// Lender panel server actions (contact info, contacts, account numbers and the
+// Lender server actions (lending profile, contact info, contacts, account numbers and the
 // reveal) against the in-memory demo desks in fake-auth mode: permissions,
 // UUID checks, fixed messages with the forms' field labels, and no account
 // number in any URL, form state or log. The detail-page forms (contact info,

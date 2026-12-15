@@ -73,7 +73,7 @@ async function BoxesData({ searchParams }: { searchParams: Search }) {
         <LenderFilters action="/lenders/review" counts={counts} full={false} query={query} resultsId="box-results" />
         <ResultsSummary className="mt-4 text-sm text-titanium" id="box-results" query={serializeLenderListQuery(query)}>
           Showing {matched.length} of {boxes.length} boxes.
-          {hiddenUnlinked ? ` ${hiddenUnlinked} ${hiddenUnlinked === 1 ? "box" : "boxes"} not linked to a panel lender ${hiddenUnlinked === 1 ? "is" : "are"} hidden while a loan type is selected.` : ""}
+          {hiddenUnlinked ? ` ${hiddenUnlinked} ${hiddenUnlinked === 1 ? "box" : "boxes"} not linked to a lender ${hiddenUnlinked === 1 ? "is" : "are"} hidden while a loan type is selected.` : ""}
         </ResultsSummary>
         <div className="mt-4">
           {boxes.length > 0 && matched.length === 0 ? (
