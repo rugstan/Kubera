@@ -312,14 +312,14 @@ test("a broker adds a credit box, approves it, and the deal matches it", async (
   await expect(ranked.getByRole("form", { name: "Request approval to submit" }).getByRole("button", { name: "Request broker approval" })).toBeVisible();
   await expectAccessibleAndReflows(page, "lender match");
 
-  await page.goto(`${base}/lenders`);
+  await page.goto(`${base}/lenders/review`);
   await expect(page.getByRole("link", { name: "SBA 504 hotels, California (demo)" })).toBeVisible();
-  await expectAccessibleAndReflows(page, "credit boxes");
+  await expectAccessibleAndReflows(page, "box review");
 
-  // The Lender panel's loan-type filter, on each box's linked lender.
-  await page.goto(`${base}/lenders?type=sba`);
+  // The lender list's loan-type filter, on each box's linked lender.
+  await page.goto(`${base}/lenders/review?type=sba`);
   await expect(page.getByRole("link", { name: "SBA 504 hotels, California (demo)" })).toBeVisible();
-  await page.goto(`${base}/lenders?type=dscr`);
+  await page.goto(`${base}/lenders/review?type=dscr`);
   await expect(page.getByRole("link", { name: "SBA 504 hotels, California (demo)" })).toHaveCount(0);
   await expect(page.getByText("No credit boxes match these filters.")).toBeVisible();
 });
@@ -327,7 +327,7 @@ test("a broker adds a credit box, approves it, and the deal matches it", async (
 const BANK_LENDER = "20000000-0000-4000-8000-000000000001";
 
 test("a broker completes a lender's contact info, contacts and account numbers, which stay masked", async ({ page }) => {
-  await signIn(page, "/deals/lenders");
+  await signIn(page, "/lenders");
   await page.getByRole("link", { name: "Example Community Bank (demo)", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Example Community Bank (demo)", level: 1 })).toBeVisible();
 
@@ -392,14 +392,14 @@ test("a broker completes a lender's contact info, contacts and account numbers, 
   expect(html).not.toMatch(/pii1\.\d/);
   await expectAccessibleAndReflows(page, "lender detail");
 
-  await page.goto(`${base}/deals/lenders`);
+  await page.goto(`${base}/lenders`);
   const row = section(page, "Panel").getByRole("row").filter({ has: page.getByRole("link", { name: "Example Community Bank (demo)", exact: true }) });
   await expect(row).toContainText("Riley Chen (demo)");
   // The list shows the email and the phone as links, and our account numbers masked, with a way to manage them.
   await expect(row.getByRole("link", { name: "riley@bank.example" })).toHaveAttribute("href", "mailto:riley@bank.example");
   await expect(row.getByRole("link", { name: "(310) 555-0142" })).toHaveAttribute("href", "tel:+13105550142");
   await expect(row).toContainText("Account: •••• 7766");
-  await expect(row.getByRole("link", { name: "Manage account numbers for Example Community Bank (demo)" })).toHaveAttribute("href", `/deals/lenders/${BANK_LENDER}#accounts`);
+  await expect(row.getByRole("link", { name: "Manage account numbers for Example Community Bank (demo)" })).toHaveAttribute("href", `/lenders/${BANK_LENDER}#accounts`);
   const listHtml = await (await page.request.get(page.url())).text();
   expect(listHtml).not.toContain("0099887766");
   expect(listHtml).not.toContain("DEMO-BRK-48210937");
@@ -408,7 +408,7 @@ test("a broker completes a lender's contact info, contacts and account numbers, 
 });
 
 test("an administrator reveals an account number, and it is masked again", async ({ page }) => {
-  await signIn(page, `/deals/lenders/${BANK_LENDER}`, "admin@corin.test");
+  await signIn(page, `/lenders/${BANK_LENDER}`, "admin@corin.test");
   const accounts = section(page, "Account numbers");
   // The live region is there, empty, before the reveal, so filling it is announced.
   const live = accounts.locator("output[aria-live=polite]").first();
@@ -441,7 +441,7 @@ test("an administrator reveals an account number, and it is masked again", async
 test("a revealed account number masks itself after 30 seconds, and focus on Hide returns to Reveal", async ({ page }) => {
   // A controllable page clock: time still flows, and runFor() fires the re-mask timer without waiting 30 real seconds.
   await page.clock.install();
-  await signIn(page, `/deals/lenders/${BANK_LENDER}`, "admin@corin.test");
+  await signIn(page, `/lenders/${BANK_LENDER}`, "admin@corin.test");
   const accounts = section(page, "Account numbers");
   const live = accounts.locator("output[aria-live=polite]").first();
   await accounts.getByRole("button", { name: "Reveal Broker ID" }).focus();
@@ -461,14 +461,14 @@ test("a revealed account number masks itself after 30 seconds, and focus on Hide
 });
 
 test("a broker filters the lender panel by loan type, and the filtered view is a shareable URL", async ({ page }) => {
-  await signIn(page, "/deals/lenders");
+  await signIn(page, "/lenders");
   // The way to add a lender is at the top of the page, not only under the long table.
   const addLender = page.getByRole("link", { name: "Add a lender", exact: true });
   await expect(addLender).toBeVisible();
   await addLender.click();
   await expect(page).toHaveURL(/#add-lender$/);
   await expect(section(page, "Add a lender").getByRole("textbox", { name: /^Name/ })).toBeInViewport();
-  await page.goto(`${base}/deals/lenders`);
+  await page.goto(`${base}/lenders`);
   const panel = section(page, "Panel");
   const chips = panel.getByRole("group", { name: "Loan type" });
   const row = (name: string) => panel.getByRole("row").filter({ has: page.getByRole("link", { name, exact: true }) });
@@ -504,33 +504,33 @@ test("a broker filters the lender panel by loan type, and the filtered view is a
   await expect(chips.getByRole("checkbox", { name: /^Bridge/ })).not.toBeChecked();
 
   // Active only, search, sort
-  await page.goto(`${base}/deals/lenders`);
+  await page.goto(`${base}/lenders`);
   await panel.getByLabel("Active lenders only").check();
   await apply();
   await expect(row("Sample DSCR Lender (demo)")).toHaveCount(0);
-  await page.goto(`${base}/deals/lenders?q=fund`);
+  await page.goto(`${base}/lenders?q=fund`);
   await expect(row("Sample Private Fund (demo)")).toHaveCount(1);
   await expect(row("Example Community Bank (demo)")).toHaveCount(0);
-  await page.goto(`${base}/deals/lenders?sort=added`);
+  await page.goto(`${base}/lenders?sort=added`);
   await expect(panel.getByRole("row").nth(1)).toContainText("Sample DSCR Lender (demo)");
 
   // A row action keeps the filtered view
-  await page.goto(`${base}/deals/lenders?type=construction`);
+  await page.goto(`${base}/lenders?type=construction`);
   await row("Example Community Bank (demo)").getByRole("button", { name: "Verified today" }).click();
   await expect(notice(page, "Verification date updated.")).toBeVisible();
   await expect(page).toHaveURL(/[?&]type=construction/);
 
   // The URL is the whole state: a filtered link opened fresh shows those rows and ticks, and the form is a GET.
-  await page.goto(`${base}/deals/lenders?type=dscr`);
+  await page.goto(`${base}/lenders?type=dscr`);
   await expect(row("Sample DSCR Lender (demo)")).toHaveCount(1);
   await expect(row("Sample Private Fund (demo)")).toHaveCount(0);
   await expect(chips.getByRole("checkbox", { name: /^DSCR \(investor rental\)/ })).toBeChecked();
   const form = panel.getByRole("search", { name: "Find lenders" });
-  await expect(form).toHaveAttribute("action", "/deals/lenders");
+  await expect(form).toHaveAttribute("action", "/lenders");
   expect(await form.getAttribute("method")).not.toBe("post");
 
   // Keyboard: applying filters, or removing one, moves focus to the results summary instead of <body>.
-  await page.goto(`${base}/deals/lenders`);
+  await page.goto(`${base}/lenders`);
   await chips.getByRole("checkbox", { name: /^Bridge/ }).check();
   await panel.getByRole("button", { name: "Show lenders" }).focus();
   await page.keyboard.press("Enter");
@@ -538,19 +538,19 @@ test("a broker filters the lender panel by loan type, and the filtered view is a
   await expect(page.locator("#lender-results")).toBeFocused();
   await panel.getByRole("link", { name: "Remove filter: Bridge" }).focus();
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(`${base}/deals/lenders`);
+  await expect(page).toHaveURL(`${base}/lenders`);
   await expect(page.locator("#lender-results")).toBeFocused();
 
   // Loan amounts: the CRE shorthand applies, and one that cannot be read is said so and kept.
-  await page.goto(`${base}/deals/lenders?amount=2.5MM`);
+  await page.goto(`${base}/lenders?amount=2.5MM`);
   await expect(panel.getByRole("link", { name: "Remove filter: Fits a $2,500,000.00 loan" })).toBeVisible();
-  await page.goto(`${base}/deals/lenders?amount=about%202%20million`);
+  await page.goto(`${base}/lenders?amount=about%202%20million`);
   await expect(notice(page, "Couldn’t read the loan amount “about 2 million”, so every loan size is shown.")).toBeVisible();
   await expect(panel.getByLabel("Loan amount (USD)")).toHaveValue("about 2 million");
 
   // At 390px the chips wrap several to a row, a skip link reaches the results, and badges do not break mid-word.
   await page.setViewportSize({ width: 390, height: 900 });
-  await page.goto(`${base}/deals/lenders`);
+  await page.goto(`${base}/lenders`);
   const chipRows = await chips.locator("label").evaluateAll((labels) => new Set(labels.map((l) => Math.round(l.getBoundingClientRect().top))).size);
   expect(chipRows).toBeLessThanOrEqual(9);
   const badge = row("Sample DSCR Lender (demo)").getByText("No email on file");
@@ -559,12 +559,12 @@ test("a broker filters the lender panel by loan type, and the filtered view is a
   await expect(page.locator("#lender-results")).toBeFocused();
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  await page.goto(`${base}/deals/lenders?type=bridge&type=dscr`);
+  await page.goto(`${base}/lenders?type=bridge&type=dscr`);
   await expectAccessibleAndReflows(page, "lender panel filters");
 });
 
 test("a broker edits a lender's loan types on its page", async ({ page }) => {
-  await signIn(page, "/deals/lenders/20000000-0000-4000-8000-000000000002");
+  await signIn(page, "/lenders/20000000-0000-4000-8000-000000000002");
   const types = section(page, "Loan types");
   await types.getByText("Edit loan types").click();
   await types.getByRole("checkbox", { name: "Mezzanine / pref equity" }).check();

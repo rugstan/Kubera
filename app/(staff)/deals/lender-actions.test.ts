@@ -119,7 +119,7 @@ describe("write actions", () => {
       await call(() => actions.deleteLenderAccountAction(form({ lenderId: BANK, accountId: ACCOUNT }))),
     ];
     for (const u of urls) {
-      expect(u.pathname).toBe(`/deals/lenders/${BANK}`);
+      expect(u.pathname).toBe(`/lenders/${BANK}`);
       expect(u.searchParams.get("error")).toMatch(/needs write access/);
     }
     const states = [
@@ -288,10 +288,10 @@ describe("lenderAction", () => {
     const missing = await call(() => actions.lenderAction(form({ lenderId: BANK, op: "" })));
     expect(missing.searchParams.get("error")).toBe("Unknown lender action");
     const bad = await call(() => actions.lenderAction(form({ lenderId: "not-a-uuid", op: "toggle" })));
-    expect(bad.pathname).toBe("/deals/lenders");
+    expect(bad.pathname).toBe("/lenders");
     expect(bad.searchParams.get("error")).toBeTruthy();
     const back = await call(() => actions.lenderAction(form({ lenderId: BANK, op: "verify", back: "detail" })));
-    expect(back.pathname).toBe(`/deals/lenders/${BANK}`);
+    expect(back.pathname).toBe(`/lenders/${BANK}`);
     expect(back.searchParams.get("notice")).toBe("Verification date updated.");
   });
 });
@@ -306,7 +306,7 @@ describe("saveLenderAction", () => {
   it("adds the lender with its primary contact and lands on the new lender's page", async () => {
     as(who.broker);
     const u = await call(() => actions.saveLenderAction(lenderForm({ contactName: "Jordan Park", contactEmail: "Jordan@Harbor.example" })));
-    expect(u.pathname).toMatch(/^\/deals\/lenders\/[0-9a-f-]{36}$/);
+    expect(u.pathname).toMatch(/^\/lenders\/[0-9a-f-]{36}$/);
     expect(u.searchParams.get("notice")).toMatch(/^Lender added\./);
     const l = (await store().getLender(u.pathname.split("/").pop()!))!;
     expect(l).toMatchObject({ primaryContactName: "Jordan Park", contactEmail: "jordan@harbor.example", contactName: "Jordan Park", submissionEmail: null });
@@ -319,7 +319,7 @@ describe("saveLenderAction", () => {
     expect(l).toMatchObject({ submissionEmail: "deals@harbor.example", primaryContactId: null, contactEmail: "deals@harbor.example" });
     const count = store().lenders.size;
     const bad = await call(() => actions.saveLenderAction(lenderForm({ contactName: "Jordan Park", contactEmail: "not an email" })));
-    expect(bad.pathname).toBe("/deals/lenders");
+    expect(bad.pathname).toBe("/lenders");
     expect(bad.searchParams.get("error")).toMatch(/email/i);
     expect(store().lenders.size).toBe(count);
   });
@@ -352,7 +352,7 @@ describe("loan types", () => {
     expect((await store().getLender(u.pathname.split("/").pop()!))!.loanTypes).toEqual(["hotel"]);
     const count = store().lenders.size;
     const bad = await call(() => actions.saveLenderAction(lenderForm({}, ["bogus"])));
-    expect(bad.pathname).toBe("/deals/lenders");
+    expect(bad.pathname).toBe("/lenders");
     expect(bad.searchParams.get("error")).toMatch(/^Loan types: /);
     expect(store().lenders.size).toBe(count);
   });
@@ -366,7 +366,7 @@ describe("loan types", () => {
 
     as(who.broker);
     const saved = await call(() => actions.saveLenderLoanTypesAction(typesForm({ lenderId: FUND, op: "save", loanTypesWas: was }, ["dscr", "bridge"])));
-    expect(saved.pathname).toBe(`/deals/lenders/${FUND}`);
+    expect(saved.pathname).toBe(`/lenders/${FUND}`);
     expect(saved.searchParams.get("notice")).toBe("Loan types saved.");
     expect((await store().getLender(FUND))!.loanTypes).toEqual(["bridge", "dscr"]);
 
@@ -387,13 +387,13 @@ describe("loan types", () => {
   it("returns a row action to the same filtered view, whitelisting the query", async () => {
     as(who.broker);
     const u = await call(() => actions.lenderAction(form({ lenderId: BANK, op: "verify", listQuery: "type=dscr&type=nope&evil=https://x.example&sort=added" })));
-    expect(`${u.pathname}${u.search}`).toMatch(/^\/deals\/lenders\?type=dscr&sort=added&notice=/);
+    expect(`${u.pathname}${u.search}`).toMatch(/^\/lenders\?type=dscr&sort=added&notice=/);
     expect(u.href).not.toContain("evil");
     expect(u.href).not.toContain("x.example");
     const back = await call(() => actions.lenderAction(form({ lenderId: BANK, op: "verify", back: "detail", listQuery: "type=dscr" })));
-    expect(`${back.pathname}`).toBe(`/deals/lenders/${BANK}`);
+    expect(`${back.pathname}`).toBe(`/lenders/${BANK}`);
     const abs = await call(() => actions.lenderAction(form({ lenderId: BANK, op: "verify", listQuery: "//evil.example/x" })));
-    expect(abs.pathname).toBe("/deals/lenders");
+    expect(abs.pathname).toBe("/lenders");
     expect(abs.host).toBe("localhost");
   });
 });

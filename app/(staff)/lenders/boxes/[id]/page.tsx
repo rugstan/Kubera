@@ -53,8 +53,8 @@ async function BoxData({ params, searchParams }: { params: Params; searchParams:
   return (
     <>
       <div>
-        <Link className="text-sm text-titanium hover:text-ink" href="/lenders">
-          ← All credit boxes
+        <Link className="text-sm text-titanium hover:text-ink" href="/lenders/review">
+          ← Box review
         </Link>
         <h1 className="mt-2 text-3xl font-semibold text-ink">{box.label}</h1>
         <div className="mt-2 flex flex-wrap gap-2">

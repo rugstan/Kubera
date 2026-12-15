@@ -101,8 +101,8 @@ async function MatchData({ params, searchParams }: { params: Params; searchParam
   return (
     <>
       <div>
-        <Link className="text-sm text-titanium hover:text-ink" href="/lenders">
-          ← Lender matching
+        <Link className="text-sm text-titanium hover:text-ink" href="/lenders/match">
+          ← Match a deal
         </Link>
         <h1 className="mt-2 text-3xl font-semibold text-ink">{deal.title}</h1>
         <div className="mt-2 flex flex-wrap items-center gap-2">

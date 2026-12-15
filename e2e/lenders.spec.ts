@@ -5,7 +5,8 @@ import { gotoHydrated } from "./helpers";
 // so every lenders page sends the visitor to sign-in (keeping the requested
 // path), renders no records or submission forms, and the PDF preview answers 401.
 const DEAL = "00000000-0000-4000-8000-000000000001";
-const PAGES = ["/lenders", "/lenders/boxes/new", `/lenders/boxes/${DEAL}`, `/lenders/deals/${DEAL}`];
+const LENDER = "20000000-0000-4000-8000-000000000001";
+const PAGES = ["/lenders", "/lenders/review", "/lenders/match", `/lenders/${LENDER}`, "/lenders/boxes/new", `/lenders/boxes/${DEAL}`, `/lenders/deals/${DEAL}`];
 
 test.describe("lenders desk without a staff session", () => {
   for (const path of PAGES) {

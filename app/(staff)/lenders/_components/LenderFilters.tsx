@@ -1,7 +1,7 @@
 import { Fragment } from "react";
 import { LENDER_LOAN_TYPE_DESCRIPTIONS, LENDER_LOAN_TYPE_LABELS, lenderLoanTypes, type LenderLoanType } from "@/lib/deals/loan-types";
 import { LENDER_SEARCH_MAX, LENDER_SORTS, LENDER_SORT_LABELS, serializeLenderListQuery, type LenderListQuery } from "@/lib/deals/lender-list";
-import { Check, Field, LoanTypeFieldset, Select, Submit } from "../../ui";
+import { Check, Field, LoanTypeFieldset, Select, Submit } from "@/app/(staff)/deals/ui";
 import { FilterForm, FilterLink } from "./FilterNav";
 
 // The Lender panel's filter form (and the loan-type filter on /lenders): a GET
@@ -15,7 +15,7 @@ import { FilterForm, FilterLink } from "./FilterNav";
 export function LenderFilters({
   query,
   counts,
-  action = "/deals/lenders",
+  action = "/lenders",
   full = true,
   amountText = null,
   resultsId,

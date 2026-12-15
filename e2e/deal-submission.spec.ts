@@ -393,8 +393,8 @@ test("an analyst reads the submission without forms", async ({ page }) => {
   await page.goto(`${base}${editor(DEALS.ready)}/preview`);
   await expect(page.getByTestId("email-subject")).toBeVisible();
   await expect(page.getByRole("button", { name: "Request broker approval" })).toHaveCount(0);
-  // The Lender panel says why there is no way to add a lender, instead of hiding it silently.
-  await page.goto(`${base}/deals/lenders`);
+  // The lender list says why there is no way to add a lender, instead of hiding it silently.
+  await page.goto(`${base}/lenders`);
   await expect(page.getByRole("note").filter({ hasText: "only a broker or administrator can add or edit lenders" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Add a lender", exact: true })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Add a lender" })).toHaveCount(0);

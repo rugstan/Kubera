@@ -27,7 +27,16 @@ const nextConfig: NextConfig = {
   async redirects() {
     // The AI-use page was folded into the privacy policy. The destination has no
     // fragment, so an old /privacy/ai#request link keeps its anchor on /privacy.
-    return [{ source: "/privacy/ai", destination: "/privacy", permanent: true }];
+    // The lender panel moved from the deal desk to the Lenders area. Query strings
+    // pass through (a saved /deals/lenders?type=dscr filter keeps its filters), and
+    // the destinations have no fragment, so /deals/lenders/<id>#accounts keeps it.
+    // Redirects run before proxy.ts and the pages, so a signed-out visitor lands
+    // on the new URL first and is then asked to sign in with `next` under /lenders.
+    return [
+      { source: "/privacy/ai", destination: "/privacy", permanent: true },
+      { source: "/deals/lenders", destination: "/lenders", permanent: true },
+      { source: "/deals/lenders/:id", destination: "/lenders/:id", permanent: true },
+    ];
   },
   async headers() {
     return [

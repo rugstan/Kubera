@@ -1,7 +1,7 @@
 "use client";
 
 import { startTransition, useActionState, useEffect, useRef } from "react";
-import type { DirectoryFormState } from "../../actions";
+import type { DirectoryFormState } from "@/app/(staff)/deals/actions";
 
 // A lender-detail form whose server action returns its result instead of
 // redirecting, so a validation error keeps everything the user typed: the

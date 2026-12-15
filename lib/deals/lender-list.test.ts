@@ -144,9 +144,9 @@ describe("serializeLenderListQuery", () => {
 
   it("resets to page 1 on any change unless the patch sets a page", () => {
     const base = q({ types: ["dscr"], page: 4 });
-    expect(lenderListHref(base, { page: 3 })).toBe("/deals/lenders?type=dscr&page=3");
-    expect(lenderListHref(base, { activeOnly: true })).toBe("/deals/lenders?type=dscr&active=1");
-    expect(lenderListHref(base, {}, "/lenders")).toBe("/lenders?type=dscr");
+    expect(lenderListHref(base, { page: 3 })).toBe("/lenders?type=dscr&page=3");
+    expect(lenderListHref(base, { activeOnly: true })).toBe("/lenders?type=dscr&active=1");
+    expect(lenderListHref(base, {}, "/lenders/review")).toBe("/lenders/review?type=dscr");
   });
 });
 
@@ -338,13 +338,13 @@ describe("applied filters and empty-state suggestions", () => {
   it("offers relaxations in order and always ends with Clear all filters", () => {
     const s = emptyStateSuggestions(full);
     expect(s.map((l) => l.key)).toEqual(["match", "active", "ca", "contact", "amount", "q", "types", "all"]);
-    expect(s.at(-1)).toEqual({ key: "all", label: "Clear all filters", href: "/deals/lenders" });
+    expect(s.at(-1)).toEqual({ key: "all", label: "Clear all filters", href: "/lenders" });
     expect(parse(s.find((l) => l.key === "types")!.href)).toEqual({ ...full, page: 1, types: [], match: "any" });
-    expect(emptyStateSuggestions(q())).toEqual([{ key: "all", label: "Clear all filters", href: "/deals/lenders" }]);
+    expect(emptyStateSuggestions(q())).toEqual([{ key: "all", label: "Clear all filters", href: "/lenders" }]);
   });
 
   it("uses the base path it is given", () => {
-    expect(appliedFilters(q({ types: ["sba"] }), "/lenders")[0]!.href).toBe("/lenders");
-    expect(emptyStateSuggestions(q({ types: ["sba"] }), "/lenders").at(-1)!.href).toBe("/lenders");
+    expect(appliedFilters(q({ types: ["sba"] }), "/lenders/review")[0]!.href).toBe("/lenders/review");
+    expect(emptyStateSuggestions(q({ types: ["sba"] }), "/lenders/review").at(-1)!.href).toBe("/lenders/review");
   });
 });

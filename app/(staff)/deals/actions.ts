@@ -615,10 +615,10 @@ export async function releaseMldsAction(f: FormData): Promise<never> {
   });
 }
 
-// Lender panel -------------------------------------------------------------------------------------
+// Lenders ------------------------------------------------------------------------------------------
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const lenderPath = (id: string) => (UUID.test(id) ? `/deals/lenders/${id}` : "/deals/lenders");
+const lenderPath = (id: string) => (UUID.test(id) ? `/lenders/${id}` : "/lenders");
 const uuidField = (f: FormData, k: string) => {
   const v = str(f, k);
   if (!UUID.test(v)) throw new DealError("Not found");
@@ -651,7 +651,7 @@ const contactFields = (f: FormData) => ({
 // below is a fixed string: no contact detail, account number or label ever goes
 // into a URL or back to the browser.
 
-/** Visible labels of the lender detail forms (app/(staff)/deals/lenders/[id]/page.tsx), by schema key. */
+/** Visible labels of the lender detail forms (app/(staff)/lenders/[id]/page.tsx), by schema key. */
 const LENDER_FIELD_LABELS: Readonly<Record<string, string>> = {
   mainPhone: "Main phone",
   mainPhoneExt: "Ext.",
@@ -685,7 +685,7 @@ const LENDER_FIELD_LABELS: Readonly<Record<string, string>> = {
   loanTypes: "Loan types",
 };
 
-/** The panel's Add a lender form (app/(staff)/deals/lenders/page.tsx). */
+/** The Add a lender form (app/(staff)/lenders/page.tsx). */
 const NEW_LENDER_LABELS: Readonly<Record<string, string>> = {
   name: "Name",
   category: "Lender category",
@@ -772,9 +772,9 @@ export async function saveLenderAction(f: FormData): Promise<never> {
       }
     }
   } catch (err) {
-    redirect(withParam("/deals/lenders", "error", messageOf(err, NEW_LENDER_LABELS)));
+    redirect(withParam("/lenders", "error", messageOf(err, NEW_LENDER_LABELS)));
   }
-  revalidatePath("/deals/lenders");
+  revalidatePath("/lenders");
   const notice = suggested ? "Lender added. Loan types were filled in from its programs and notes; check them below." : "Lender added. Add contact info, contacts and account numbers below.";
   redirect(contactError ? withParam(lenderPath(created!), "error", contactError) : withParam(lenderPath(created!), "notice", notice));
 }
@@ -786,7 +786,7 @@ export async function lenderAction(f: FormData): Promise<never> {
   const back =
     str(f, "back") === "detail" && UUID.test(str(f, "lenderId"))
       ? lenderPath(str(f, "lenderId"))
-      : `/deals/lenders${serializeLenderListQuery(parseLenderListQuery(new URLSearchParams(str(f, "listQuery").slice(0, 2000))))}`;
+      : `/lenders${serializeLenderListQuery(parseLenderListQuery(new URLSearchParams(str(f, "listQuery").slice(0, 2000))))}`;
   return run(back, "write", async ({ staff, rt }) => {
     const id = uuidField(f, "lenderId");
     const op = str(f, "op");

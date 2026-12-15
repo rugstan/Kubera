@@ -68,7 +68,7 @@ const dealPath = (id: string) => {
 /** Return path that keeps the deal-metrics query string the staff member was working with. */
 function backTo(f: FormData): string {
   const id = str(f, "dealId");
-  const base = UUID.test(id) ? `/lenders/deals/${id}` : "/lenders";
+  const base = UUID.test(id) ? `/lenders/deals/${id}` : "/lenders/match";
   const q = str(f, "returnQuery");
   return q && /^[\w=&%.+\-]*$/.test(q) ? `${base}?${q}` : base;
 }
@@ -76,7 +76,7 @@ function backTo(f: FormData): string {
 // Credit boxes ----------------------------------------------------------------------------
 
 export async function importRegistrationsAction(): Promise<never> {
-  return run("/lenders", "write", async ({ staff, rt }) => {
+  return run("/lenders/review", "write", async ({ staff, rt }) => {
     const r = await importLenderRegistrations({ boxes: rt.store, partners: rt.partners, desk: rt.desk.store, now: rt.desk.now }, staff.actor);
     const parts = [`${r.created} new`, `${r.updated} refreshed`, `${r.unchanged} unchanged`, `${r.skipped} already reviewed`];
     return `Imported lender registrations: ${parts.join(", ")}.${r.errors.length ? ` ${r.errors.length} could not be read: ${r.errors.slice(0, 2).join("; ")}` : ""}`;
@@ -85,7 +85,7 @@ export async function importRegistrationsAction(): Promise<never> {
 
 export async function saveBoxAction(f: FormData): Promise<never> {
   const id = str(f, "boxId");
-  let target = "/lenders";
+  let target = "/lenders/review";
   try {
     const staff = requirePermission(await currentStaff(), "write");
     const rt = lenderRuntime();
@@ -99,7 +99,7 @@ export async function saveBoxAction(f: FormData): Promise<never> {
   } catch (err) {
     target = withParam(id ? `/lenders/boxes/${encodeURIComponent(id)}` : "/lenders/boxes/new", "error", messageOf(err));
   }
-  revalidatePath("/lenders");
+  revalidatePath("/lenders/review");
   redirect(target);
 }
 
@@ -107,7 +107,7 @@ const REVIEW_OPS: Record<string, CreditBoxStatus | "verify"> = { approve: "appro
 
 export async function reviewBoxAction(f: FormData): Promise<never> {
   const id = str(f, "boxId");
-  const back = str(f, "back") === "box" && UUID.test(id) ? `/lenders/boxes/${id}` : "/lenders";
+  const back = str(f, "back") === "box" && UUID.test(id) ? `/lenders/boxes/${id}` : "/lenders/review";
   return run(back, "write", async ({ staff, rt }) => {
     const op = REVIEW_OPS[str(f, "op")];
     if (!op) throw new FormInputError("Unknown review action");

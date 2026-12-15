@@ -1,5 +1,5 @@
-// Lender panel list: the URL query model, filter, search, sort, facet counts and
-// paging for /deals/lenders (and the loan-type filter on /lenders). Pure (no
+// Lender list: the URL query model, filter, search, sort, facet counts and
+// paging for /lenders (and the loan-type filter on /lenders/review). Pure (no
 // server-only), unit tested in lib/deals/lender-list.test.ts. ~400 lenders are
 // filtered in memory after one listLenders() read: the facet counts need every
 // row anyway. Revisit (server-side .overlaps("loan_types") plus a count RPC)
@@ -130,7 +130,7 @@ export function serializeLenderListQuery(q: LenderListQuery): string {
 }
 
 /** A link to the list with `patch` applied; any change goes back to page 1 unless the patch sets a page. */
-export function lenderListHref(q: LenderListQuery, patch: Partial<LenderListQuery> = {}, base = "/deals/lenders"): string {
+export function lenderListHref(q: LenderListQuery, patch: Partial<LenderListQuery> = {}, base = "/lenders"): string {
   return base + serializeLenderListQuery({ ...q, page: 1, ...patch });
 }
 
@@ -248,7 +248,7 @@ export function lenderListView<T extends LenderListRow>(lenders: readonly T[], q
 export type FilterLink = { key: string; label: string; href: string };
 
 /** One removable entry per active filter; each href drops only that filter. */
-export function appliedFilters(q: LenderListQuery, base = "/deals/lenders"): FilterLink[] {
+export function appliedFilters(q: LenderListQuery, base = "/lenders"): FilterLink[] {
   const out: FilterLink[] = q.types.map((t) => ({ key: `type:${t}`, label: LENDER_LOAN_TYPE_LABELS[t], href: lenderListHref(q, { types: q.types.filter((x) => x !== t) }, base) }));
   if (q.match === "all" && q.types.length > 1) out.push({ key: "match", label: "Match all selected types", href: lenderListHref(q, { match: "any" }, base) });
   if (q.q) out.push({ key: "q", label: `Search “${q.q}”`, href: lenderListHref(q, { q: "" }, base) });
@@ -260,7 +260,7 @@ export function appliedFilters(q: LenderListQuery, base = "/deals/lenders"): Fil
 }
 
 /** Ways out of an empty result, most likely first; always ends with "Clear all filters". */
-export function emptyStateSuggestions(q: LenderListQuery, base = "/deals/lenders"): FilterLink[] {
+export function emptyStateSuggestions(q: LenderListQuery, base = "/lenders"): FilterLink[] {
   const out: FilterLink[] = [];
   if (q.match === "all" && q.types.length > 1) out.push({ key: "match", label: "Match any selected loan type instead", href: lenderListHref(q, { match: "any" }, base) });
   if (q.activeOnly) out.push({ key: "active", label: "Include inactive lenders", href: lenderListHref(q, { activeOnly: false }, base) });

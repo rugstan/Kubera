@@ -8,7 +8,7 @@ export const metadata: Metadata = {
 
 const NAV = [
   { href: "/deals", label: "Deals" },
-  { href: "/deals/lenders", label: "Lender panel" },
+  { href: "/lenders", label: "Lenders" },
   { href: "/deals/dre", label: "DRE reporting" },
 ];
 

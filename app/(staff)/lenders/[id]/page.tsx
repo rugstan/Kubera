@@ -22,8 +22,8 @@ import {
   saveLenderLoanTypesAction,
   updateLenderAccountAction,
   updateLenderContactAction,
-} from "../../actions";
-import { Badge, Check, Field, Flash, Loading, LoanTypeBadges, LoanTypeFieldset, NotConfigured, Section, Select, SignInRequired, Submit, Table, TextArea, when } from "../../ui";
+} from "@/app/(staff)/deals/actions";
+import { Badge, Check, Field, Flash, Loading, LoanTypeBadges, LoanTypeFieldset, NotConfigured, Section, Select, SignInRequired, Submit, Table, TextArea, when } from "@/app/(staff)/deals/ui";
 import { DirectoryForm } from "./DirectoryForm";
 import { RevealAccount } from "./RevealAccount";
 
@@ -188,8 +188,8 @@ async function LenderData({ params, searchParams }: { params: Params; searchPara
   return (
     <>
       <div>
-        <Link className="text-sm text-titanium hover:text-ink" href="/deals/lenders">
-          ← Lender panel
+        <Link className="text-sm text-titanium hover:text-ink" href="/lenders">
+          ← All lenders
         </Link>
         <h1 className="mt-2 break-words text-3xl font-semibold text-ink">{lender.name}</h1>
         <div className="mt-2 flex flex-wrap gap-2">
@@ -213,7 +213,7 @@ async function LenderData({ params, searchParams }: { params: Params; searchPara
       </div>
       <Flash error={sp.error} notice={sp.notice} />
 
-      <Section description="How the Lender panel filters this lender. Deal programs, below, still drive matching and stage templates." id="loan-types" title="Loan types">
+      <Section description="How the lender list filters this lender. Deal programs, below, still drive matching and stage templates." id="loan-types" title="Loan types">
         <LoanTypeBadges empty="No loan types yet." types={lender.loanTypes} />
         <p className="mt-3 text-sm text-titanium">Deal programs: {lender.programs.map((p) => DEAL_PROGRAM_LABELS[p]).join(", ") || "none"}.</p>
         {differs ? (
