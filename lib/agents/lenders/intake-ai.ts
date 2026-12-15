@@ -2,9 +2,10 @@
 //
 // The model only reads. It turns the staff member's description (and, on a
 // follow-up, the fields agreed so far) into the same fields the rules reader
-// produces, plus up to three short questions. It never sees the panel and
-// never chooses, ranks or names a lender: the deterministic matcher does that
-// from approved credit boxes.
+// produces, plus up to three field names worth asking about. It writes no
+// text that reaches the page: the page asks fixed questions for those fields.
+// It never sees the panel and never chooses, ranks or names a lender: the
+// deterministic matcher does that from approved credit boxes.
 //
 // What goes out: the description with restricted values (SSNs, account and
 // routing numbers, card numbers, dates of birth) masked, instruction-like
@@ -14,8 +15,8 @@
 //
 // What comes back is untrusted too: the JSON is checked field by field (zod
 // for type, then the intake range checks), so a bad field is dropped and the
-// rest kept; output that is not an object at all counts as invalid. Questions
-// that read as a lending commitment or name a panel lender are dropped.
+// rest kept; output that is not an object at all counts as invalid. The
+// fields to ask about must be names from a fixed list.
 //
 // Any failure (no key, refusal, routing refusal, error, timeout, truncated or
 // invalid output) returns a reason instead of throwing; the caller then uses
@@ -25,20 +26,19 @@ import { z } from "zod";
 import { guardText, STRIPPED_CONTENT_NOTE } from "@/lib/agents/core/inbound";
 import { agentRegistry, type PromptRef, type RegisteredPrompt } from "@/lib/agents/core/registry";
 import { MODELS, type JsonSchema, type ModelGateway } from "@/lib/ai/gateway";
-import { checkUnit } from "@/lib/ai/guardrails";
 import { resolveTaskModel } from "@/lib/ai/model-settings";
 import { dealPrograms } from "@/lib/deals/types";
 import { escapeXmlText } from "@/lib/mail/escape";
 import { redactText } from "@/lib/privacy/classification";
-import { sanitizeIntake, type IntakeProfile } from "./intake";
+import { sanitizeIntake, type IntakeField, type IntakeProfile } from "./intake";
 import { assetClasses, lienPositions } from "./types";
 
 /** Default model (task "lenders.intake" in lib/ai/model-settings.ts; an administrator may choose another on /settings/ai). */
 export const INTAKE_MODEL = MODELS.claudeMid;
 /** The read is interactive: past this the page uses the rules reader. */
 export const INTAKE_TIMEOUT_MS = 15_000;
-export const MAX_QUESTIONS = 3;
-const QUESTION_MAX_CHARS = 200;
+/** At most this many fields to ask about. */
+export const MAX_ASK = 3;
 
 /** Masks restricted values (SSN, account, routing and card numbers, dates of birth) before any reader sees the text. */
 export function maskLoanText(text: string): string {
@@ -62,7 +62,7 @@ Report only what the text states. Use null for anything it does not state; never
 - requiresNonRecourse: true when the borrower needs non-recourse, false when recourse is acceptable or non-recourse is not required, null when not said.
 - targetCloseDays: days until the requested loan must close ("3 weeks" = 21). Not the loan term, and not something that already happened.
 - When a <current_profile> block is present it holds the fields agreed so far and the description is a follow-up: return the full updated set, keeping each current value unless the follow-up changes it.
-- questions: up to ${MAX_QUESTIONS} short questions, one sentence each, about missing facts that would most change which lenders fit (such as the loan type, the state, the DSCR or how soon it must close). An empty list when nothing important is missing.
+- missing: up to ${MAX_ASK} of the field names above (such as program, propertyState, dscr or targetCloseDays) whose value is missing or uncertain and would most change which lenders fit, most important first. An empty list when nothing important is missing. Field names only.
 
 Never name, choose, rank or recommend a lender, and never say that a lender will lend, approve or commit. Values such as [REDACTED:ssn] were masked on purpose; ignore them.
 
@@ -73,7 +73,7 @@ export function intakePrompt(): RegisteredPrompt {
   return agentRegistry().registerPrompt({
     id: "lenders.intake",
     version: "1.1.0",
-    description: "Staff loan description to deal fields for the lender matcher, with follow-up questions",
+    description: "Staff loan description to deal fields for the lender matcher, and the fields worth asking about",
     purpose: "classification",
     model: INTAKE_MODEL,
     effort: "low",
@@ -90,7 +90,7 @@ const SCHEMA_FIELDS = ["program", "loanAmount", "propertyValue", "totalCost", "p
 export const INTAKE_SCHEMA: JsonSchema = {
   type: "object",
   additionalProperties: false,
-  required: [...SCHEMA_FIELDS, "questions"],
+  required: [...SCHEMA_FIELDS, "missing"],
   properties: {
     program: enumOf(dealPrograms),
     loanAmount: { ...num, description: "Requested loan amount in US dollars" },
@@ -105,7 +105,7 @@ export const INTAKE_SCHEMA: JsonSchema = {
     lienPosition: enumOf(lienPositions),
     requiresNonRecourse: { type: ["boolean", "null"] },
     targetCloseDays: { ...num, description: "Days until the loan must close" },
-    questions: { type: "array", items: { type: "string" }, description: `At most ${MAX_QUESTIONS} short questions` },
+    missing: { type: "array", items: { type: "string", enum: [...SCHEMA_FIELDS] }, description: `At most ${MAX_ASK} field names, most important first` },
   },
 };
 
@@ -129,16 +129,50 @@ const FIELD_SHAPES = {
   targetCloseDays: numOrNull,
 } as const;
 const objectShape = z.record(z.string(), z.unknown());
-const questionsShape = z.array(z.string());
 
-export type AiIntake = { profile: IntakeProfile; questions: string[] };
+/** The schema's field names, in the profile's terms (amounts are in cents there). */
+const PROFILE_FIELD: Readonly<Record<(typeof SCHEMA_FIELDS)[number], IntakeField>> = {
+  program: "program",
+  loanAmount: "loanAmountCents",
+  propertyValue: "propertyValueCents",
+  totalCost: "totalCostCents",
+  propertyState: "propertyState",
+  assetClass: "assetClass",
+  ltvPct: "ltvPct",
+  ltcPct: "ltcPct",
+  dscr: "dscr",
+  debtYieldPct: "debtYieldPct",
+  lienPosition: "lienPosition",
+  requiresNonRecourse: "requiresNonRecourse",
+  targetCloseDays: "targetCloseDays",
+};
+const isSchemaField = (v: unknown): v is (typeof SCHEMA_FIELDS)[number] => typeof v === "string" && Object.hasOwn(PROFILE_FIELD, v);
+
+export type AiIntake = {
+  profile: IntakeProfile;
+  /** Fields worth asking about, most important first (at most MAX_ASK). The page words the questions. */
+  missing: IntakeField[];
+};
+
+/** Known field names only, without repeats, at most MAX_ASK. Anything else (free text included) is dropped. */
+export function askAboutFields(raw: unknown): IntakeField[] {
+  if (!Array.isArray(raw)) return [];
+  const out: IntakeField[] = [];
+  for (const v of raw) {
+    if (!isSchemaField(v)) continue;
+    const field = PROFILE_FIELD[v];
+    if (!out.includes(field)) out.push(field);
+    if (out.length >= MAX_ASK) break;
+  }
+  return out;
+}
 
 /**
  * Checks the model's JSON field by field: a field of the wrong type or out of
  * range becomes null and the rest are kept. null when the output is not an
  * object (bad JSON reaches here as undefined).
  */
-export function validateAiIntake(raw: unknown, opts: { lenderNames?: readonly string[] } = {}): AiIntake | null {
+export function validateAiIntake(raw: unknown): AiIntake | null {
   const obj = objectShape.safeParse(raw);
   if (!obj.success || Array.isArray(raw)) return null;
   const r = obj.data;
@@ -166,40 +200,7 @@ export function validateAiIntake(raw: unknown, opts: { lenderNames?: readonly st
     requiresNonRecourse: pick("requiresNonRecourse"),
     targetCloseDays: pick("targetCloseDays"),
   });
-  const q = questionsShape.safeParse(r.questions);
-  return { profile, questions: cleanQuestions(q.success ? q.data : [], opts.lenderNames ?? []) };
-}
-
-const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-
-/** A lender's name as it might appear in a question: as listed, and without a "(…)" note or a corporate suffix. */
-function nameVariants(name: string): string[] {
-  const plain = normalize(name.replace(/\([^)]*\)/g, " "));
-  const bare = plain.replace(/\b(llc|inc|corp|corporation|co|company|lp|llp|n a|na|ltd)$/g, "").trim();
-  return [normalize(name), plain, bare].filter((n) => n.length >= 4);
-}
-
-/**
- * Keeps at most MAX_QUESTIONS short, distinct questions. Drops any that read as
- * a lending commitment (the compliance guardrails) or name a panel lender.
- */
-export function cleanQuestions(questions: readonly string[], lenderNames: readonly string[] = []): string[] {
-  const names = [...new Set(lenderNames.flatMap(nameVariants))];
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of questions) {
-    const q = raw.replace(/\s+/g, " ").trim();
-    if (!q || q.length > QUESTION_MAX_CHARS) continue;
-    const key = normalize(q);
-    if (!key || seen.has(key)) continue;
-    if (checkUnit(q).length > 0) continue;
-    if (names.some((n) => ` ${key} `.includes(` ${n} `))) continue;
-    if (/\[REDACTED|\[removed by/i.test(q)) continue;
-    seen.add(key);
-    out.push(q);
-    if (out.length >= MAX_QUESTIONS) break;
-  }
-  return out;
+  return { profile, missing: askAboutFields(r.missing) };
 }
 
 // ---------------------------------------------------------------------------
@@ -256,7 +257,7 @@ class IntakeTimeoutError extends Error {
 }
 
 export async function readLoanWithAi(
-  input: { text: string; current?: IntakeProfile | null; lenderNames?: readonly string[] },
+  input: { text: string; current?: IntakeProfile | null },
   deps: {
     gateway: ModelGateway | null;
     timeoutMs?: number;
@@ -298,7 +299,7 @@ export async function readLoanWithAi(
     ]);
     if (res.refused) return { ok: false, reason: "model_refused", prompt: ref };
     if (res.stopReason === "max_tokens") return { ok: false, reason: "model_truncated", prompt: ref };
-    const intake = validateAiIntake(res.json, { lenderNames: input.lenderNames ?? [] });
+    const intake = validateAiIntake(res.json);
     if (!intake) return { ok: false, reason: "model_output_invalid", prompt: ref };
     return { ok: true, intake, prompt: ref, model: res.servedModel };
   } catch (err) {

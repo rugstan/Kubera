@@ -62,7 +62,7 @@ const AI_ANSWER = {
   lienPosition: null,
   requiresNonRecourse: true,
   targetCloseDays: 30,
-  questions: ["Is the property stabilized?", "Should Sample Private Fund see it first?"],
+  missing: ["Should Sample Private Fund see it first?", "lienPosition", "targetCloseDays"],
 };
 
 let limiterKeys: string[] = [];
@@ -141,7 +141,7 @@ describe("lenderAssistantAction", () => {
     expect(s.result).toBeNull();
   });
 
-  it("with the AI available, merges its read, checks its questions and ranks from the credit boxes", async () => {
+  it("with the AI available, merges its read, keeps only field names to ask about and ranks from the credit boxes", async () => {
     const anthropic = useGateway(AI_ANSWER);
     const s = await read(BRIEF);
     expect(s.error).toBeNull();
@@ -149,7 +149,9 @@ describe("lenderAssistantAction", () => {
     expect(s.result?.aiUsed).toBe(true);
     expect(s.result?.notice).toBeNull();
     expect(s.result?.profile).toMatchObject({ program: "PRIVATE_BRIDGE", propertyState: "AZ", debtYieldPct: 8.5 });
-    expect(s.result?.questions).toEqual(["Is the property stabilized?"]); // the one naming a lender is dropped
+    // Only known field names survive; the page words the questions, so the model's text never reaches it.
+    expect(s.result?.askAbout).toEqual(["lienPosition", "targetCloseDays"]);
+    expect(JSON.stringify(s)).not.toContain("see it first");
     expect(s.result?.match?.ranked.map((r) => [r.name, r.boxLabel])).toEqual([["Sample Private Fund (demo)", "Fund bridge desk"]]);
     expect(s.result?.match?.ranked[0]?.contact.email).toBe("deals@fund.example");
     expect(s.result?.match?.notAFit.map((n) => n.name)).toEqual(["Example Community Bank (demo)"]);

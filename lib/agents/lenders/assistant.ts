@@ -10,8 +10,9 @@
 //   update  the edited fields go straight to the matcher; no AI.
 //
 // Every lender decision is the deterministic matcher's (./matcher.ts) over the
-// approved credit boxes. The AI never sees the panel; its questions are
-// checked before they are shown. Stateless: nothing here is stored.
+// approved credit boxes. The AI never sees the panel, and it only names the
+// fields worth asking about: the page words the questions. Stateless: nothing
+// here is stored.
 
 import type { ModelGateway } from "@/lib/ai/gateway";
 import { formatPhone, telHref } from "@/lib/deals/lender-contacts";
@@ -53,28 +54,20 @@ export async function runAssistant(run: AssistantRun, deps: AssistantDeps, field
   const lendersP = deps.lenders();
   if (run.mode === "update") {
     const profile = sanitizeIntake(run.current);
-    return { result: await finish({ profile, found: [], questions: [], aiUsed: false, notice: null, fieldErrors }, deps, lendersP), readText: "", aiFallback: null };
+    return { result: await finish({ profile, found: [], askAbout: [], aiUsed: false, notice: null, fieldErrors }, deps, lendersP), readText: "", aiFallback: null };
   }
 
   const text = prepareText(run.mode === "read" ? run.description : run.followUp);
   const current = run.mode === "refine" ? sanitizeIntake(run.current) : null;
   const rules = parseLoanDescription(text);
 
-  const lenders = await lendersP;
-  const ai = await readLoanWithAi(
-    { text, current, lenderNames: lenders.map((l) => l.name) },
-    { gateway: deps.gateway, beforeCall: deps.allowAi, ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}) },
-  );
+  const ai = await readLoanWithAi({ text, current }, { gateway: deps.gateway, beforeCall: deps.allowAi, ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}) });
   const profile = combineReads({ current, rules: rules.profile, ai: ai.ok ? ai.intake.profile : null });
   // What this read added or changed: every field on a first read, the changes on a follow-up.
   const found = current ? INTAKE_FIELDS.filter((f) => profile[f] !== current[f]) : setFields(profile);
   const reason: AiFallbackReason | null = ai.ok ? null : ai.reason;
   const notice = reason === null ? null : reason === "rate_limited" ? RATE_LIMIT_NOTICE : AI_OFF_NOTICE;
-  const result = await finish(
-    { profile, found, questions: ai.ok ? ai.intake.questions : [], aiUsed: ai.ok, notice, fieldErrors },
-    deps,
-    Promise.resolve(lenders),
-  );
+  const result = await finish({ profile, found, askAbout: ai.ok ? ai.intake.missing : [], aiUsed: ai.ok, notice, fieldErrors }, deps, lendersP);
   return { result, readText: text, aiFallback: reason };
 }
 

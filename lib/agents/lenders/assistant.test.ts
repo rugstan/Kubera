@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { createGateway } from "@/lib/ai/gateway";
 import { FakeModelProvider } from "@/lib/ai/gateway/fake";
+import { checkUnit } from "@/lib/ai/guardrails";
 import { MemoryTracer } from "@/lib/langfuse";
 import { contactView, intakeFromForm, parseDollars, prepareText, runAssistant, type AssistantDeps } from "./assistant";
-import { AI_OFF_NOTICE, RATE_LIMIT_NOTICE } from "./assistant-view";
-import { emptyIntake } from "./intake";
+import { AI_OFF_NOTICE, FIELD_QUESTIONS, RATE_LIMIT_NOTICE } from "./assistant-view";
+import { emptyIntake, INTAKE_FIELDS } from "./intake";
 import { creditBox, NOW, panelLender } from "./test-fixtures";
 
 const BRIEF = "$4.2M bridge on a 60-unit multifamily in Phoenix, 70% LTV, 1.25 DSCR, needs to close in 30 days, non-recourse";
@@ -46,7 +47,7 @@ const AI_ANSWER = {
   lienPosition: "first",
   requiresNonRecourse: true,
   targetCloseDays: 30,
-  questions: ["Is the property stabilized?"],
+  missing: ["lienPosition"],
 };
 
 describe("runAssistant: read", () => {
@@ -73,8 +74,14 @@ describe("runAssistant: read", () => {
     expect(result.found).toEqual(expect.arrayContaining(["dscr", "debtYieldPct", "targetCloseDays"]));
   });
 
+  it("asks about the fields the AI names, and nothing when the AI is off", async () => {
+    const { gateway } = aiGateway({ ...AI_ANSWER, missing: ["propertyState", "Would Walker & Dunlop take it?", "targetCloseDays"] });
+    expect((await runAssistant({ mode: "read", description: BRIEF }, deps({ gateway }))).result.askAbout).toEqual(["propertyState", "targetCloseDays"]);
+    expect((await runAssistant({ mode: "read", description: BRIEF }, deps())).result.askAbout).toEqual([]);
+  });
+
   it("keeps the rules values where the AI output is out of range", async () => {
-    const { gateway } = aiGateway({ ...AI_ANSWER, ltvPct: 170, program: "NOT_A_PROGRAM", questions: [] });
+    const { gateway } = aiGateway({ ...AI_ANSWER, ltvPct: 170, program: "NOT_A_PROGRAM", missing: [] });
     const { result } = await runAssistant({ mode: "read", description: BRIEF }, deps({ gateway }));
     expect(result.profile).toMatchObject({ ltvPct: 70, program: "PRIVATE_BRIDGE" });
   });
@@ -204,7 +211,7 @@ describe("runAssistant: refine and update", () => {
   describe("when the AI keeps a current value, a rules misread of the follow-up never replaces it", () => {
     const agreed = { ...emptyIntake(), program: "PRIVATE_BRIDGE" as const, propertyState: "CA", loanAmountCents: 500_000_000 };
     // The AI was given the current fields and echoes them back unchanged.
-    const echo = { ...Object.fromEntries(Object.keys(AI_ANSWER).map((k) => [k, null])), program: "PRIVATE_BRIDGE", propertyState: "CA", loanAmount: 5_000_000, questions: [] };
+    const echo = { ...Object.fromEntries(Object.keys(AI_ANSWER).map((k) => [k, null])), program: "PRIVATE_BRIDGE", propertyState: "CA", loanAmount: 5_000_000, missing: [] };
 
     it.each([
       ["The property is in LA County", { propertyState: "CA" }],
@@ -220,7 +227,7 @@ describe("runAssistant: refine and update", () => {
   });
 
   it("on a follow-up, keeps a current value the AI left null, and lets the rules fill only an empty field", async () => {
-    const { gateway } = aiGateway({ ...Object.fromEntries(Object.keys(AI_ANSWER).map((k) => [k, null])), program: "PRIVATE_BRIDGE", questions: [] });
+    const { gateway } = aiGateway({ ...Object.fromEntries(Object.keys(AI_ANSWER).map((k) => [k, null])), program: "PRIVATE_BRIDGE", missing: [] });
     const { result } = await runAssistant({ mode: "refine", followUp: "DSCR 1.4 and LTV 75%", current }, deps({ gateway }));
     expect(result.profile.ltvPct).toBe(70); // current kept, though the rules read 75
     expect(result.profile.dscr).toBe(1.4); // empty before, so the rules may fill it
@@ -229,7 +236,7 @@ describe("runAssistant: refine and update", () => {
   });
 
   it("lets the AI change a current value on a follow-up", async () => {
-    const { gateway } = aiGateway({ ...AI_ANSWER, ltvPct: 78, propertyState: "AZ", questions: [] });
+    const { gateway } = aiGateway({ ...AI_ANSWER, ltvPct: 78, propertyState: "AZ", missing: [] });
     const { result } = await runAssistant({ mode: "refine", followUp: "LTV is 78% now", current }, deps({ gateway }));
     expect(result.profile.ltvPct).toBe(78);
     expect(result.found).toContain("ltvPct");
@@ -295,5 +302,15 @@ describe("the understood form", () => {
   it("caps and masks typed text", () => {
     expect(prepareText(`  ${"a".repeat(5_000)}`)).toHaveLength(2_000);
     expect(prepareText("acct SSN 123-45-6789")).toBe("acct SSN [REDACTED:ssn]");
+  });
+});
+
+describe("FIELD_QUESTIONS", () => {
+  it("has one fixed question per field, with no lending commitment", () => {
+    expect(Object.keys(FIELD_QUESTIONS).sort()).toEqual([...INTAKE_FIELDS].sort());
+    for (const q of Object.values(FIELD_QUESTIONS)) {
+      expect(q).toMatch(/\?$/);
+      expect(checkUnit(q)).toEqual([]);
+    }
   });
 });

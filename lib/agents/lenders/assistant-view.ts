@@ -49,8 +49,8 @@ export type AssistantResult = {
    * property value or total cost, worked out from the fields as they stand.
    */
   workedOut: WorkedOutRatios;
-  /** The AI's questions about missing facts (already checked). */
-  questions: string[];
+  /** Fields the AI found missing or uncertain, most important first; the page asks FIELD_QUESTIONS for them. */
+  askAbout: IntakeField[];
   /** True when the AI read contributed to this result. */
   aiUsed: boolean;
   /** One quiet line when the AI read was off or rate-limited. */
@@ -78,6 +78,23 @@ export const AI_OFF_NOTICE = "AI reading is off right now, so this used simple t
 export const RATE_LIMIT_NOTICE = "You have used the AI reader a lot in the last few minutes, so this used simple text rules. Check the fields below, or try again in a few minutes.";
 export const SOURCE_NOTE = "Matches come from the approved credit boxes on the panel; the AI only reads your description.";
 export const PRIVACY_NOTE = "Do not paste Social Security numbers, bank account numbers or other personal identifiers. The description is not saved.";
+
+/** The fixed question for each field. The AI only chooses which fields to ask about; it never writes the wording. */
+export const FIELD_QUESTIONS: Readonly<Record<IntakeField, string>> = {
+  program: "What type of loan is it (bridge, agency, bank, HUD, construction or another)?",
+  loanAmountCents: "How much does the borrower want to borrow?",
+  propertyValueCents: "What is the property's value or purchase price?",
+  totalCostCents: "What is the total project cost?",
+  propertyState: "Which state is the property in?",
+  assetClass: "What type of property is it?",
+  ltvPct: "What LTV does the loan need?",
+  ltcPct: "What LTC does the loan need?",
+  dscr: "What is the DSCR?",
+  debtYieldPct: "What is the debt yield?",
+  lienPosition: "Is the loan a first or second lien?",
+  requiresNonRecourse: "Does the borrower need non-recourse?",
+  targetCloseDays: "How soon does the loan need to close?",
+};
 
 export const EXAMPLE_PROMPTS: readonly { label: string; text: string }[] = [
   { label: "Phoenix multifamily bridge", text: "$4.2M bridge on a 60-unit multifamily in Phoenix, 70% LTV, 1.25 DSCR, needs to close in 30 days, non-recourse" },

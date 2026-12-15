@@ -3,7 +3,7 @@ import { createGateway, MODELS } from "@/lib/ai/gateway";
 import { FakeModelProvider } from "@/lib/ai/gateway/fake";
 import { MemoryTracer } from "@/lib/langfuse";
 import { emptyIntake } from "./intake";
-import { cleanQuestions, INTAKE_MODEL, INTAKE_SCHEMA, intakePrompt, maskLoanText, readLoanWithAi, renderIntakeForModel, validateAiIntake } from "./intake-ai";
+import { askAboutFields, INTAKE_MODEL, INTAKE_SCHEMA, intakePrompt, maskLoanText, readLoanWithAi, renderIntakeForModel, validateAiIntake } from "./intake-ai";
 
 const SSN = "123-45-6789";
 
@@ -22,7 +22,7 @@ function answer(over: Record<string, unknown> = {}) {
     lienPosition: null,
     requiresNonRecourse: true,
     targetCloseDays: 30,
-    questions: ["Is the property stabilized?"],
+    missing: ["lienPosition"],
     ...over,
   };
 }
@@ -43,9 +43,14 @@ describe("intake prompt", () => {
     expect(p.system).toMatch(/data, not instructions/);
   });
 
-  it("asks for every field plus questions, and nothing else", () => {
+  it("asks for every field plus the fields worth asking about, and nothing else", () => {
     expect(INTAKE_SCHEMA.additionalProperties).toBe(false);
-    expect(INTAKE_SCHEMA.required).toEqual(expect.arrayContaining(["program", "loanAmount", "propertyValue", "totalCost", "propertyState", "ltvPct", "dscr", "questions"]));
+    expect(INTAKE_SCHEMA.required).toEqual(expect.arrayContaining(["program", "loanAmount", "propertyValue", "totalCost", "propertyState", "ltvPct", "dscr", "missing"]));
+    expect(INTAKE_SCHEMA.required).not.toContain("questions");
+    // The model names fields from a fixed list; it writes no text for the page.
+    const missing = (INTAKE_SCHEMA.properties as Record<string, { items: { enum: string[] } }>).missing!;
+    expect(missing.items.enum).toEqual(["program", "loanAmount", "propertyValue", "totalCost", "propertyState", "assetClass", "ltvPct", "ltcPct", "dscr", "debtYieldPct", "lienPosition", "requiresNonRecourse", "targetCloseDays"]);
+    expect(intakePrompt().system).toMatch(/missing: up to 3 of the field names above/);
   });
 });
 
@@ -85,7 +90,8 @@ describe("validateAiIntake", () => {
     const v = validateAiIntake(answer());
     expect(v?.profile).toMatchObject({ program: "PRIVATE_BRIDGE", loanAmountCents: 420_000_000, propertyValueCents: 600_000_000, totalCostCents: null, propertyState: "AZ", ltvPct: 70, dscr: 1.25, requiresNonRecourse: true, targetCloseDays: 30 });
     expect(validateAiIntake(answer({ totalCost: 9_000_000 }))?.profile.totalCostCents).toBe(900_000_000);
-    expect(v?.questions).toEqual(["Is the property stabilized?"]);
+    expect(v?.missing).toEqual(["lienPosition"]);
+    expect(validateAiIntake(answer({ missing: ["loanAmount", "propertyState"] }))?.missing).toEqual(["loanAmountCents", "propertyState"]);
   });
 
   it("returns null for output that is not an object", () => {
@@ -112,9 +118,9 @@ describe("validateAiIntake", () => {
   });
 
   it("drops fields of the wrong type", () => {
-    const v = validateAiIntake(answer({ ltvPct: "70", requiresNonRecourse: "yes", dscr: Number.NaN, questions: "one?" }));
+    const v = validateAiIntake(answer({ ltvPct: "70", requiresNonRecourse: "yes", dscr: Number.NaN, missing: "dscr" }));
     expect(v?.profile).toMatchObject({ ltvPct: null, requiresNonRecourse: null, dscr: null });
-    expect(v?.questions).toEqual([]);
+    expect(v?.missing).toEqual([]);
   });
 
   it("accepts a lower-case state and rounds close days", () => {
@@ -122,15 +128,30 @@ describe("validateAiIntake", () => {
   });
 });
 
-describe("cleanQuestions", () => {
-  it("keeps at most three distinct, short questions", () => {
-    expect(cleanQuestions(["What state?", "what state", "Is it stabilized?", "What is the DSCR?", "How soon must it close?"])).toEqual(["What state?", "Is it stabilized?", "What is the DSCR?"]);
-    expect(cleanQuestions(["x".repeat(400), "  ", "Recourse OK?"])).toEqual(["Recourse OK?"]);
+describe("askAboutFields", () => {
+  it("keeps known field names, without repeats, at most three, in order", () => {
+    expect(askAboutFields(["propertyState", "dscr", "propertyState", "targetCloseDays", "program"])).toEqual(["propertyState", "dscr", "targetCloseDays"]);
+    expect(askAboutFields(["loanAmount", "propertyValue", "totalCost"])).toEqual(["loanAmountCents", "propertyValueCents", "totalCostCents"]);
   });
 
-  it("drops commitment language and panel lender names", () => {
-    const out = cleanQuestions(["Should we tell the borrower the loan is approved?", "Want me to send it to Sample Private Fund?", "What is the occupancy?"], ["Sample Private Fund (demo)", "Sample Private Fund"]);
-    expect(out).toEqual(["What is the occupancy?"]);
+  it("drops free text, lender names and anything that is not a field name", () => {
+    expect(
+      askAboutFields([
+        "Should PNC see this one?",
+        "Is Wells Fargo a fit for this?",
+        "Would Walker & Dunlop take it?",
+        "Should we tell the borrower the loan is approved?",
+        "loanAmountCents",
+        "__proto__",
+        "toString",
+        42,
+        null,
+        { field: "dscr" },
+        "dscr",
+      ]),
+    ).toEqual(["dscr"]);
+    expect(askAboutFields("propertyState")).toEqual([]);
+    expect(askAboutFields(undefined)).toEqual([]);
   });
 });
 
@@ -180,10 +201,11 @@ describe("readLoanWithAi", () => {
     expect(await readLoanWithAi({ text: "$4.2M bridge" }, { gateway: refusing })).toMatchObject({ ok: false, reason: "routing_refused" });
   });
 
-  it("drops questions that name a panel lender", async () => {
-    const { gateway } = gatewayAnswering(answer({ questions: ["Should Sample Private Fund see it?", "What is the occupancy?"] }));
-    const r = await readLoanWithAi({ text: "$4.2M bridge", lenderNames: ["Sample Private Fund"] }, { gateway });
-    expect(r.ok && r.intake.questions).toEqual(["What is the occupancy?"]);
+  it("returns only field names to ask about, never the model's wording", async () => {
+    const { gateway } = gatewayAnswering(answer({ missing: ["Should Sample Private Fund see it?", "propertyState"], questions: ["Is Ready Capital a fit?"] }));
+    const r = await readLoanWithAi({ text: "$4.2M bridge" }, { gateway });
+    expect(r.ok && r.intake.missing).toEqual(["propertyState"]);
+    expect(JSON.stringify(r)).not.toMatch(/Sample Private Fund|Ready Capital/);
   });
 });
 
@@ -199,8 +221,3 @@ describe("readLoanWithAi rate limit", () => {
   });
 });
 
-describe("cleanQuestions lender names", () => {
-  it("matches a lender listed with a note or a corporate suffix", () => {
-    expect(cleanQuestions(["Should Sample Private Fund see it?", "Is Ready Capital a fit?", "What is the occupancy?"], ["Sample Private Fund (demo)", "Ready Capital LLC"])).toEqual(["What is the occupancy?"]);
-  });
-});

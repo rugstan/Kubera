@@ -5,6 +5,7 @@ import { useActionState, useEffect, useRef } from "react";
 import {
   DESCRIPTION_MAX_CHARS,
   EXAMPLE_PROMPTS,
+  FIELD_QUESTIONS,
   INITIAL_ASSISTANT_STATE,
   PRIVACY_NOTE,
   SOURCE_NOTE,
@@ -262,15 +263,15 @@ function SelectField({ label, name, defaultValue, options, error, hint }: { labe
 
 function Sharpen({ result }: { result: AssistantResult }) {
   const untested = result.match?.untested ?? [];
-  if (!result.questions.length && !untested.length) return null;
+  if (!result.askAbout.length && !untested.length) return null;
   return (
     <section aria-labelledby="sharpen-heading" className="bento p-5 sm:p-6">
       <h3 className="text-lg font-semibold text-ink" id="sharpen-heading">
         Add these to sharpen the match
       </h3>
       <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-ink">
-        {result.questions.map((q) => (
-          <li key={q}>{q}</li>
+        {result.askAbout.map((field) => (
+          <li key={field}>{FIELD_QUESTIONS[field]}</li>
         ))}
         {untested.length ? <li>Not tested because the loan does not state it: {untested.join(", ")}.</li> : null}
       </ul>
